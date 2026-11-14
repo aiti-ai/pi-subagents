@@ -30,6 +30,16 @@ on:
         options:
           - "true"
           - "false"
+  # Fallback trigger: workflow_dispatch registration can get stuck (422) when
+  # the file was introduced to the default branch via the contents API and
+  # then modified on a non-default branch (observed 2026-11-14). A ci-* tag
+  # push always resolves the on: block from the tagged commit, so it works
+  # regardless of the dispatch registration state; push runs have no inputs,
+  # so dry_run stays "true" (no publish) — real publishes still go through
+  # workflow_dispatch with dry_run=false.
+  push:
+    tags:
+      - 'ci-*'
 
 permissions:
   contents: read
