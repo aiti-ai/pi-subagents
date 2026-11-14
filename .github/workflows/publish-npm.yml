@@ -70,7 +70,7 @@ jobs:
       # integration suite (needs external CLIs: claude/codex/cursor) are
       # pre-release local verification, not CI steps — they would stall the
       # 2-core runner for hours (observed 2026-11-14: Test step hung >1.5h).
-      - name: Test (fast gate: typecheck + smoke)
+      - name: "Test (fast gate: typecheck + smoke)"
         run: |
           npm run typecheck
           npm run test:smoke:tool-activation
