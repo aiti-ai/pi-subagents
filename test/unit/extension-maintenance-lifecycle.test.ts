@@ -49,12 +49,20 @@ const script = String.raw`
 	const atShutdown = active.size;
 	const inspectorsAtShutdown = getInspectorPlugins(pi).map(plugin => plugin.name);
 	process.stdout.write(JSON.stringify({ atFactory, atStart, atRepeatedStart, atShutdown, inspectorsAtFactory, inspectorsAtShutdown }));
+	// The full extension ecosystem leaves a native (libuv) idle handle referenced
+	// once everything above has run — the event loop never drains even though JS
+	// resources are empty (verified via process.report: only an idle handle with
+	// is_referenced=true remains; zero fds, zero JS timers). The subprocess has
+	// fulfilled its purpose (the timer-cleanup assertions), so exit explicitly
+	// instead of hanging forever.
+	process.exit(0);
 `;
 
 describe("extension maintenance lifecycle", () => {
 	it("starts session-owned maintenance at session_start and cleans it at shutdown", () => {
 		const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", script], {
-			cwd: process.cwd(), encoding: "utf-8", env: { ...process.env, PI_SUBAGENT_CHILD: undefined },
+			cwd: process.cwd(), encoding: "utf-8", timeout: 120_000, killSignal: "SIGKILL",
+			env: { ...process.env, PI_SUBAGENT_CHILD: undefined },
 		});
 		assert.equal(result.status, 0, result.stderr);
 		assert.deepEqual(JSON.parse(result.stdout), {
