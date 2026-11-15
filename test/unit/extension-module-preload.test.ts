@@ -42,7 +42,15 @@ it("loads the executor and Fleet within seconds of a session starting, not at se
 	assert.equal(fleetLoaded(), false, "session_start must not load Fleet on Pi's startup path");
 
 	t.mock.timers.tick(5_000);
+	// The preload timer callback fires a dynamic import(): its module-load hooks
+	// resolve on later microtask ticks, so drain the queue before asserting
+	// (bounded wait instead of a bare assert — timing varies with machine load).
+	const waitFor = async (check: () => boolean) => {
+		for (let i = 0; i < 200 && !check(); i++) await new Promise<void>((resolve) => setImmediate(() => resolve()));
+	};
+	await waitFor(executorLoaded);
 	assert.equal(executorLoaded(), true, "the executor loads within seconds of the session starting");
+	await waitFor(fleetLoaded);
 	assert.equal(fleetLoaded(), true, "Fleet loads within seconds of the session starting");
 
 	for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "quit" }, ctx);
