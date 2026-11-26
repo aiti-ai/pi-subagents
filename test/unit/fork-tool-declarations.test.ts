@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { collapseSystemMessages, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type FauxResponseFactory, type Message, type SystemMessage, type Tool } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildInProcessChildLaunch, type InProcessChildCapture } from "../../src/runs/shared/child-launch.ts";
 import { formatChildToolDiagnostic } from "../../src/runs/shared/tool-availability.ts";
@@ -394,6 +395,23 @@ describe("a forked child session", () => {
 		assert.match(message, /Set `extensions: \[\]`/);
 	});
 
+	it("with a tools allowlist, sends a request that leaves out an allowlisted tool an extension keeps inactive", async () => {
+		// Stands in for pi-web-access, which registers `web_enable` and leaves it inactive with setActiveTools.
+		const inactiveLoader = (pi: ExtensionAPI) => {
+			pi.registerTool({ name: "web_enable", label: "Web enable", description: "Load the web tools", parameters: Type.Object({}), async execute() {
+				return { content: [{ type: "text", text: "loaded" }], details: {} };
+			} });
+			pi.on("session_start", () => pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "web_enable")));
+		};
+		let capture: InProcessChildCapture | undefined;
+		const requests = await run({ sessionFile: path.join(root, "inactive.jsonl"), tools: ["read", "web_enable"], replies: [fauxAssistantMessage("done")], hooks: [inactiveLoader], capture: (value) => { capture = value; } });
+
+		assert.equal(requests.length, 1);
+		assert.equal(requests[0]!.aborted, false);
+		assert.deepEqual(requests[0]!.tools, ["read"]);
+		assert.equal(capture!.toolDiagnostic(), undefined);
+	});
+
 	it("without a tools allowlist, sends the tools that extension declares", async () => {
 		let capture: InProcessChildCapture | undefined;
 		const requests = await run({ sessionFile: path.join(root, "replaced-no-allowlist.jsonl"), tools: [], launch: { tools: undefined }, replies: [fauxAssistantMessage("done")], hooks: [replaceDeclaredTools], capture: (value) => { capture = value; } });
@@ -420,18 +438,19 @@ describe("a child's context handler", () => {
 	const call = (timestamp: number) => ({ role: "assistant", content: [{ type: "toolCall", id: `call_${timestamp}`, name: "subagent", arguments: {} }], timestamp });
 	const result = (timestamp: number) => ({ role: "toolResult", toolCallId: `call_${timestamp}`, toolName: "subagent", content: [], isError: false, timestamp });
 
-	it("in a fork, strips only what the child itself added after the fork", () => {
+	it("in a fork, keeps the inherited history and the child's own subagent calls, and strips parent-only messages", () => {
 		const inherited = [user(10), notice(20), call(30), result(40), call(50)];
 		const own = [user(FORKED_AT + 1), notice(FORKED_AT + 2), call(FORKED_AT + 3), result(FORKED_AT + 4)];
 
-		assert.deepEqual(contextHandler({ forkCacheKey: "pi-fork:test" })([...inherited, ...own]), [...inherited, own[0]]);
+		assert.deepEqual(contextHandler({ forkCacheKey: "pi-fork:test" })([...inherited, ...own]), [...inherited, own[0], own[2], own[3]]);
 	});
 
-	it("outside a fork, strips parent-only messages and subagent history as before, fanout or not", () => {
-		const messages = [user(10), notice(20), call(30), result(40)];
+	it("keeps a non-fanout child's own subagent wait call and result, and strips the parent's subagent history and parent-only messages, fanout or not", () => {
+		const wait = { role: "assistant", content: [{ type: "toolCall", id: "call_wait", name: "subagent", arguments: { action: "wait", id: "r-1" } }], timestamp: FORKED_AT + 3 };
+		const waited = { role: "toolResult", toolCallId: "call_wait", toolName: "subagent", content: [{ type: "text", text: "Result [r-1]: /tmp/r-1.json" }], isError: false, timestamp: FORKED_AT + 4 };
+		const messages = [user(10), notice(20), call(30), result(40), user(FORKED_AT + 1), notice(FORKED_AT + 2), wait, waited];
 
-		assert.deepEqual(contextHandler({})(messages), stripParentOnlySubagentMessages(messages));
-		assert.deepEqual(contextHandler({})(messages), [messages[0]]);
-		assert.deepEqual(contextHandler({ fanoutChild: true })(messages), [messages[0], messages[2], messages[3]]);
+		assert.deepEqual(contextHandler({})(messages), [messages[0], messages[4], wait, waited]);
+		assert.deepEqual(contextHandler({ fanoutChild: true })(messages), [messages[0], messages[4], wait, waited]);
 	});
 });

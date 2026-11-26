@@ -21,6 +21,7 @@ interface PendingRequest { operation: "prompt" | "steer" | "follow-up" | "abort"
 interface BridgeContext {
 	isIdle(): boolean;
 	hasPendingMessages(): boolean;
+	abort(): void;
 	sessionManager?: { getSessionId?(): string; getSessionFile?(): string | undefined };
 	model?: { provider?: string; id?: string };
 	ui?: { notify(message: string, type?: "info" | "warning" | "error"): void };
@@ -129,11 +130,11 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 		pending.delete(requestId);
 		if (sessionId(ctx) !== nativeSessionId) throw new Error("Native Pi session identity changed.");
 		send({ type: "accepted", requestId, operation: request.operation, nativeSessionId });
-		const api = pi as unknown as { sendUserMessage(text: string, options?: { deliverAs?: "steer" | "followUp" }): void; abort(): void };
+		const api = pi as unknown as { sendUserMessage(text: string, options?: { deliverAs?: "steer" | "followUp" }): void };
 		if (request.operation === "prompt") { activeRequestId = requestId; finalAssistant = undefined; api.sendUserMessage(request.text ?? ""); }
 		else if (request.operation === "steer") api.sendUserMessage(request.text ?? "", { deliverAs: "steer" });
 		else if (request.operation === "follow-up") api.sendUserMessage(request.text ?? "", { deliverAs: "followUp" });
-		else if (request.operation === "abort") api.abort();
+		else if (request.operation === "abort") ctx.abort();
 		else {
 			const entry = request.supervisorId ? supervisor.get(request.supervisorId) : undefined;
 			if (!entry) throw new Error("Unknown supervisor request.");
@@ -201,7 +202,7 @@ export default function registerHerdrPiBridge(pi: ExtensionAPI): void {
 						if (resolved.tools.includes(WATCHDOG_DIFF_TOOL_NAME) && !pi.getAllTools().some((tool) => tool.name === WATCHDOG_DIFF_TOOL_NAME)) pi.registerTool(createWatchdogDiffTool(captureWatchdogDiffBaseline(process.cwd()), { workingTreeAtLaunch: true }));
 						pi.setActiveTools(resolved.tools); const acknowledged = context ? pi.getActiveTools() : []; const missing = resolved.tools.filter((tool) => !acknowledged.includes(tool)), extra = acknowledged.filter((tool) => !resolved.tools.includes(tool));
 						if (missing.length || extra.length) throw new Error(`Remote Pi did not apply the resolved active-tool set exactly (${[...(missing.length ? [`not available: ${missing.join(", ")}`] : []), ...(extra.length ? [`unexpected: ${extra.join(", ")}`] : [])].join("; ")}).`);
-						configured = true; send({ type: "configured", requestId: frame.requestId, nativeSessionId, agent: resolved.agent, skills: resolved.skills, model: context?.model?.provider && context.model.id ? `${context.model.provider}/${context.model.id}` : undefined, tools: acknowledged }); continue;
+						configured = true; send({ type: "configured", requestId: frame.requestId, nativeSessionId, agent: resolved.agent, skills: resolved.skills, model: context?.model?.provider && context.model.id ? `${context.model.provider}/${context.model.id}` : undefined, thinkingLevel: pi.getThinkingLevel?.(), tools: acknowledged }); continue;
 					}
 					if (frame.type !== "prepare" || typeof frame.requestId !== "string" || pending.has(frame.requestId) || !configured) throw new Error("Invalid, duplicate, or unconfigured bridge request.");
 					const operation = frame.operation;

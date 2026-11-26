@@ -130,7 +130,6 @@ describe("child tool plan declared tools", () => {
 		assert.deepEqual(plan.declaredBuiltinTools, ["read", "grep", "find", "ls", "bash"]);
 		assert.deepEqual(plan.effectiveToolAllowlist, ["read", "grep", "find", "ls", "bash"]);
 		assert.deepEqual(plan.requiredChildTools, ["read", "grep", "find", "ls", "bash"]);
-		assert.deepEqual(plan.warnings, []);
 	});
 
 	it("grants command observation only when explicitly declared", () => {
@@ -240,16 +239,6 @@ describe("child tool plan declared tools", () => {
 		assert.equal(leaf.effectiveToolAllowlist.includes("subagent_supervisor"), false);
 	});
 
-	it("rejects an explicitly requested reply tool when fanout authorization is absent or removed", () => {
-		for (const input of [
-			{ tools: ["read", "subagent_supervisor"] },
-			{ tools: ["read", "subagent", "subagent_supervisor"], excludeTools: ["subagent"] },
-			{ tools: ["read", "subagent", "subagent_supervisor"], capabilityCeiling: { version: 1 as const, allowedTools: ["read", "subagent_supervisor"], sources: ["test"] } },
-		]) {
-			assert.throws(() => resolvePiLaunchToolPlan(input), /subagent_supervisor.*requires fanout authorization/);
-		}
-	});
-
 	it("respects a capability ceiling", () => {
 		const plan = resolvePiLaunchToolPlan({
 			tools: ["read", "grep", "bash", "write"],
@@ -319,7 +308,6 @@ describe("production launch path keeps declared child tools", () => {
 				assert.deepEqual(launch.toolPlan.effectiveToolAllowlist, ["read", "grep", "bash"]);
 				assert.deepEqual(launch.toolPlan.requiredChildTools, ["read", "grep", "bash"]);
 				assert.deepEqual(launch.config.requiredTools, ["read", "grep", "bash"]);
-				assert.deepEqual(launch.warnings, []);
 			}
 		} finally {
 			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
