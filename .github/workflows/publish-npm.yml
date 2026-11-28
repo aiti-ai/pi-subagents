@@ -65,15 +65,16 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # Fast gate only: typecheck + tool-activation smoke. The full unit suite
-      # (~30+ min even locally, fork-heavy via isolated-temp-root) and the
-      # integration suite (needs external CLIs: claude/codex/cursor) are
+      # Fast gate only: typecheck + lint (upstream #3381 folded the anti-slop rules
+      # into `npm run lint`; the old tool-activation smoke was deleted with #3343).
+      # The full unit suite (~30+ min even locally, fork-heavy via isolated-temp-root)
+      # and the integration suite (needs external CLIs: claude/codex/cursor) are
       # pre-release local verification, not CI steps — they would stall the
       # 2-core runner for hours (observed 2026-11-14: Test step hung >1.5h).
-      - name: "Test (fast gate: typecheck + smoke)"
+      - name: "Test (fast gate: typecheck + lint)"
         run: |
           npm run typecheck
-          npm run test:smoke:tool-activation
+          npm run lint
 
       - name: Build published package (dist-pkg)
         run: npm run build:pkg
