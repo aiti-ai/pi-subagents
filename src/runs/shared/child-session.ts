@@ -567,7 +567,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				noContextFiles: launch.noContextFiles,
 				additionalExtensionPaths: builtinMcp ? [...launch.extensionPaths, "builtin:mcp"] : launch.extensionPaths,
 				extensionFactories: [...launch.hooks, ...(commands ? [{ name: "pi-subagents:commands", factory: (api: ExtensionAPI) => {
-					api.registerTool(commands.wrap(pi.createBashTool(launch.cwd, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }) as unknown as ToolDefinition));
+					api.registerTool(commands.wrap(pi.createBashTool(launch.cwd, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }) as ToolDefinition));
 					api.registerTool(commands.tool());
 				} }] : []), ...codemode, ...(builtinMcp ? [builtinMcp] : [])],
 				extensionsOverride: (result) => orderChildPromptHooks(prioritizeChildCommandRuntime(result)),
@@ -648,17 +648,12 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					settingsManager,
 					sessionStartEvent: { type: "session_start", reason: "startup" },
 				});
-				try {
-					assertChildThinkingApplied({ requested: resolvedModel?.thinkingLevel, session });
-				} catch (error) {
-					disposeChildSession(session);
-					throw error;
-				}
 				pinChildCacheRetention(session.agent);
 				// Pi reports handler failures through onError instead of throwing, so required startup failures must be collected here.
 				const requiredStartupErrors: string[] = [];
 				let binding = true;
 				try {
+					assertChildThinkingApplied({ requested: resolvedModel?.thinkingLevel, session });
 					if (launch.runtime.fast) installChildFastMode(session, modelRuntime);
 					await session.bindExtensions({
 						mode: "print",
@@ -730,7 +725,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 							session.agent.followUp = rejectQueuedGuidance;
 						}
 					}
-					listener(event as unknown as ChildSessionEvent);
+					listener(event as ChildSessionEvent);
 				}),
 				prompt: (text) => session.prompt(text),
 				...(commands ? { finishCommands: () => commands.finish() } : {}),

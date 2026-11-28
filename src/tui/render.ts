@@ -89,6 +89,10 @@ function capCompactMainWindowResult(component: Component, layout: MainWindowRend
 	return capped;
 }
 
+export function capFoldedMainWindowResult(component: Component, rendererConfig: MainWindowRendererConfig | undefined, theme: Theme): Component {
+	return capCompactMainWindowResult(component, resolveMainWindowRenderLayout(rendererConfig), theme, true);
+}
+
 export function expandKeyHint(action: string): string {
 	// keyText is empty wherever Pi's app keybindings are not loaded (RPC, print mode), even when the key is bound.
 	return `Press ${keyText("app.tools.expand") || "the expand key"} ${action}`;
@@ -2039,7 +2043,7 @@ function buildMultiProgressLabel(details: Pick<Details, "mode" | "results" | "pr
 
 	if (details.mode === "parallel") {
 		const totalCount = details.totalSteps ?? details.results.length;
-		const statuses = new Array(totalCount).fill("pending") as Array<"pending" | "running" | "completed" | "failed" | "stopped" | "detached">;
+		const statuses: Array<"pending" | "running" | "completed" | "failed" | "stopped" | "detached"> = Array.from({ length: totalCount }, () => "pending");
 		for (const progress of details.progress ?? []) {
 			if (progress.index >= 0 && progress.index < totalCount) statuses[progress.index] = progress.status;
 		}
@@ -2937,11 +2941,11 @@ const asyncWidgetUpdates = new WeakMap<ExtensionContext["ui"], (jobs: AsyncJobSt
 const inlineWorkflowCoverage = new WeakMap<ExtensionContext["ui"], ReadonlyMap<string, string>>();
 const asyncWidgetInvalidations = new WeakMap<ExtensionContext["ui"], () => void>();
 
-function inlineWorkflowDescendantShape(children: AsyncJobState["nestedChildren"]): unknown {
-	return children?.map((child) => [child.id, child.agent, inlineWorkflowDescendantShape(child.children)]);
+function inlineWorkflowDescendantKey(children: AsyncJobState["nestedChildren"]): unknown {
+	return children?.map((child) => [child.id, child.agent, inlineWorkflowDescendantKey(child.children)]);
 }
 
-function inlineWorkflowRowShape(job: AsyncJobState): unknown[] {
+function inlineWorkflowRowKey(job: AsyncJobState): unknown[] {
 	return [
 		job.asyncId,
 		job.parentWorkflowRunId,
@@ -2958,9 +2962,9 @@ function inlineWorkflowRowShape(job: AsyncJobState): unknown[] {
 			step.agent,
 			step.status,
 			Boolean(step.runner),
-			inlineWorkflowDescendantShape(step.children),
+			inlineWorkflowDescendantKey(step.children),
 		]),
-		inlineWorkflowDescendantShape(job.nestedChildren),
+		inlineWorkflowDescendantKey(job.nestedChildren),
 		job.hostSteps?.map((row) => [row.id, row.monitorKind, row.label]),
 		Boolean(job.workflowGraph),
 	];
@@ -2968,7 +2972,7 @@ function inlineWorkflowRowShape(job: AsyncJobState): unknown[] {
 
 /** Structural identity of the workflow rows that Fleet can cover. */
 export function inlineWorkflowRenderKey(job: AsyncJobState, children: AsyncJobState[]): string {
-	return JSON.stringify([inlineWorkflowRowShape(job), children.map(inlineWorkflowRowShape)]);
+	return JSON.stringify([inlineWorkflowRowKey(job), children.map(inlineWorkflowRowKey)]);
 }
 
 /** Presentation-only coverage from the mounted inline Fleet roster, never configuration. */
@@ -3336,7 +3340,6 @@ function foregroundWorkflowChecklist(details: Details): WorkflowChecklistProject
 	if (details.mode !== "workflow") return undefined;
 	const stageNodes = details.workflowGraph ? workflowGraphStageNodes(details.workflowGraph) : [];
 	const steps: WorkflowChecklistStep[] = details.results.flatMap((result, resultIndex) => {
-		const stableIndex = foregroundResultIndex(details, resultIndex);
 		const workflowKey = (result as { workflowKey?: unknown }).workflowKey;
 		if (details.workflowGraph && typeof workflowKey !== "string") return [];
 		const node = typeof workflowKey === "string"

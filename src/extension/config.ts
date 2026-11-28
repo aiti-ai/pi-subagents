@@ -18,7 +18,6 @@ const FAIL_CLOSED_CONFIG_KEYS = ["worktreeProvider", "worktreeBranchPrefix", "mo
 
 const REMOVED_CONFIG_KEYS: Record<string, string> = {
 	toolActivation: "the subagent tool is now always declared, small and unchanging; remove the key",
-	toolExposure: 'codemode scripts can always call subagent, and codemode.mode "only" in Pi settings hides it from the model; remove the key',
 	toolDescriptionMode: "the subagent tool description is now fixed and its first reply is the guide; remove the key",
 	waitTool: 'waiting is subagent({action:"wait"}); remove the key',
 };
@@ -119,6 +118,25 @@ function validateRunnerLaunchersConfig(value: unknown): void {
 		if (!Array.isArray(argv) || argv.length === 0 || argv.some((arg) => typeof arg !== "string" || !arg.trim() || arg.includes("\u0000"))) {
 			throw new Error(`${label} must be a non-empty argv array of non-blank strings without NUL characters`);
 		}
+	}
+}
+
+function validateSessionSwitchConfig(value: unknown): void {
+	if (value === undefined) return;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("config.sessionSwitch must be a JSON object");
+	const config = value as Record<string, unknown>;
+	for (const key of Object.keys(config)) {
+		if (key !== "promptTimeoutMs" && key !== "timeoutAnswer") throw new Error(`config.sessionSwitch.${key} is not supported`);
+	}
+	if (config.timeoutAnswer !== undefined && config.timeoutAnswer !== "take" && config.timeoutAnswer !== "leave" && config.timeoutAnswer !== "stay") {
+		throw new Error('config.sessionSwitch.timeoutAnswer must be "take", "leave", or "stay"');
+	}
+	if (config.promptTimeoutMs !== undefined
+		&& (typeof config.promptTimeoutMs !== "number"
+			|| !Number.isInteger(config.promptTimeoutMs)
+			|| config.promptTimeoutMs < 0
+			|| config.promptTimeoutMs > 2_147_483_647)) {
+		throw new Error("config.sessionSwitch.promptTimeoutMs must be a non-negative integer no larger than 2147483647");
 	}
 }
 
@@ -232,6 +250,7 @@ function validateConfig(config: Record<string, unknown>): void {
 	validateFleetKeybindingsConfig(config.fleetKeybindings);
 	validateArtifactConfig(config.artifactConfig);
 	validateCapacityConfig(config.capacity);
+	validateSessionSwitchConfig(config.sessionSwitch);
 	if (config.modelExclusions !== undefined) throw new Error("config.modelExclusions was removed; model failures are no longer persisted or used for automatic switching");
 	validateModelResponseAliases(config.modelResponseAliases);
 	validateMainWindowRendererConfig(config.mainWindowRenderer);

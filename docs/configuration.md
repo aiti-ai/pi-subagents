@@ -80,7 +80,7 @@ A local Pi child whose selected model is a virtual model (`pi.registerVirtualMod
 
 ## The `subagent` tool
 
-Every parent and child session declares the same `subagent` tool: a one-line description and no declared fields, so the declaration stays the same and the prompt cache holds on every model. Providers known to blank or drop undeclared fields (xAI, and GitHub Copilot's Kimi models) get the 14 main fields instead (`action`, `agent`, `task`, `id`, `message`, `cwd`, `context`, `model`, `output`, `label`, `worktree`, `workflow`, `args`, `topic`), with no field descriptions. Any other provider switches to the 14 fields once its calls arrive blank (values that all arrive as `true` or `null`, or two empty calls in a row after the guide), at the cost of one cache miss. Every other field is still accepted and checked. On such a provider, a rare action's fields may need to go inside `args` (or the `options` object): a call without a top-level `workflow` reads its fields from `args` too. With a top-level `workflow`, `args` is the script's input.
+Every parent and child session declares the same `subagent` tool: a one-line description and one declared field, `args`. The declaration never changes during a session, including when the model changes, so the prompt cache holds on every model. Every other field is accepted and checked, at the top level or inside `args`: a call without a top-level `workflow` reads its fields from `args`, so `subagent({args:{agent, task}})` works like `subagent({agent, task})`. With a top-level `workflow`, `args` is the script's input; a workflow call can still go entirely inside `args`, as `subagent({args:{workflow:"parallel", args:{tasks:[…]}}})`. Some providers (xAI, and GitHub Copilot's Kimi models) blank or drop fields a tool doesn't declare. A call whose fields arrive blank (values that all arrive as `true` or `null`, or no fields after the guide) runs nothing and gets a reply telling the model to pass its fields inside `args`; the guide says the same in one line.
 
 The session's first call, of any kind, returns the guide: the enabled agents, the launch fields, and the actions. A launch made before the guide is in the chat is held once and returns the guide; call again to launch. Later replies teach the rest once each while it is still in the chat (the first fork, worktree, workflow, resume; what a completion or failure means). `subagent({ action: "guide", topic })` answers a lookup: an action or family returns its fields, a subject such as `workflows` returns that doc's sections, and an unknown topic lists the valid ones. After compaction removes the guide, the next call shows it again. Slash commands, RPC and prompt templates are not held.
 
@@ -88,7 +88,7 @@ Wait for a run with `subagent({ action: "wait", id })` only when the same turn n
 
 Codemode scripts can call `tools.subagent(...)`. A launch from a script always runs in the background, even for an agent whose frontmatter sets `async: false`; `async: false`, a foreground-only launch, `workflow: true` (pass `options.script` or a script path instead) and `action: "wait"` are refused. `refine` and any action whose [`authorityPolicy`](#authoritypolicy) decision is `"confirm"` are refused too, because they would wait. Pi's `codemode.mode: "only"` setting hides `subagent` from the model and lists it in codemode instead.
 
-The settings `toolActivation`, `toolExposure`, `toolDescriptionMode` and `waitTool` were removed. A config that still sets one fails to load, with a message naming what replaces it; delete the key.
+The settings `toolActivation`, `toolDescriptionMode` and `waitTool` were removed. A config that still sets one fails to load, with a message naming what replaces it; delete the key.
 
 ## `pinToolDeclarations`
 
@@ -183,7 +183,7 @@ With `"summary"`, a tool result looks like this:
 
 Set to `false` to register none of the pi-subagents slash commands (`/run`, `/subagents`, `/subagents-fleet`, `/subagents-watchdog`, `/prompt-workflow`, and the rest) and no [`foregroundDetachShortcut`](#foregrounddetachshortcut). The `subagent` tool, RPC, the async widget, and the extension's other features are unchanged. Prompt templates whose frontmatter has `chain:` launch through `/prompt-workflow`, so they stop working too. Defaults to `true`. Restart Pi or run `/reload` after changing it.
 
-The package's prompt shortcuts, such as `/parallel-review` and `/review-loop`, are Pi prompt templates, not commands, so this setting leaves them alone. The same goes for its skills (`pi-subagents` and `council-mode`) and built-in agents. To turn them off, use Pi's package filter for prompts and skills and `disableBuiltins` for the agents, in Pi's `settings.json`. This turns off every prompt, the `council-mode` skill and every built-in agent:
+The package's prompt shortcuts, such as `/parallel-review` and `/review-loop`, are Pi prompt templates, not commands, so this setting leaves them alone. The same goes for its `council-mode` skill and built-in agents. To turn them off, use Pi's package filter for prompts and skills and `disableBuiltins` for the agents, in Pi's `settings.json`. This turns off every prompt, the `council-mode` skill and every built-in agent:
 
 ```json
 {
@@ -244,6 +244,19 @@ Workflow script calls use background execution when the request omits `async`. S
 
 Default `true`. When a session is reopened (`pi -c`, `pi --session`, `/resume`) or reloaded (`/reload`), its own async workflows that a Pi exit or a reload interrupted in the last 24 hours are resumed once, without delaying session start; set `autoResume` to `false` to resume them only by hand. A one-shot `pi -p` run does not auto-resume, so it does not wait on the workflow. See [Workflows](workflows.md).
 
+## `sessionSwitch`
+
+```json
+{ "sessionSwitch": { "promptTimeoutMs": 60000, "timeoutAnswer": "take" } }
+```
+
+Bounds the **pi-subagents: switch sessions?** prompt that `/new`, `/resume`, `/fork` and `/clone` show while this session has queued or running background work, live nested children, undelivered results, or supervisor questions, so a switch nobody answers (an agent-initiated `/new` or handoff) does not wait forever. See [Workflows](workflows.md#switching-sessions-with-background-work).
+
+- `promptTimeoutMs`: closes the prompt after this many milliseconds, in a TUI or over RPC. Unset or `0` waits for a keypress in a TUI, as before, and keeps RPC's built-in one-minute bound. The bounded prompt shows no countdown.
+- `timeoutAnswer`: `"take"` (default), `"leave"` or `"stay"`, the same result as choosing **Switch and take the work**, **Switch and leave the work here** or **Stay here**. It is used only when an operator-set `promptTimeoutMs` expires. Dismissing the prompt before the deadline (Escape, ctrl+c) still cancels the switch, so an unattended bound never turns a keypress into an answer. RPC's built-in one-minute bound still counts as **Stay here**, because the host never chose an answer.
+
+Sessions without a UI (`pi -p`, SDK sessions) never prompt and always hand the work over, so this setting does not change them.
+
 ## `runnerLaunchers`
 
 ```json
@@ -279,7 +292,7 @@ With `"fork"`, the setting uses the existing implicit-fork behavior. A launch st
 { "fastServiceTier": "ultrafast" }
 ```
 
-Sets the OpenAI `service_tier` that `fast: true` requests for native children using Pi’s OpenAI Responses or Codex Responses adapter: `"priority"` (default) or `"ultrafast"`. An explicit tier already on the request takes precedence. If this config file is invalid, a Fast launch fails instead of falling back to Priority. Whether the requested tier is available depends on the model and account.
+Sets the OpenAI `service_tier` that `fast: true` requests for native children using Pi's OpenAI Responses or Codex Responses adapter: `"priority"` (default) or `"ultrafast"`. An explicit tier already on the request takes precedence. If this config file is invalid, a Fast launch fails instead of falling back to Priority. Whether the requested tier is available depends on the model and account.
 
 ## `forkContext`
 
@@ -421,9 +434,7 @@ This deadline bounds the whole run. The wait for a single model response is boun
 
 In a non-interactive session (`pi -p`), the same value is how long Pi stays open at the end of a turn waiting for background subagent work to finish. When it is unset, Pi waits 30 minutes, then fails and exits if that work is still running.
 
-Use it when foreground orchestration needs a longer default than 30 minutes, or when background runs should have a hard default deadline.
-
-Composite async runs (async chains, parallel tasks, and scripted workflows) stay unbounded at the top level by design. Each child is its own run: it takes its agent's `timeoutMs`, else this value. With neither, a child has no deadline in an interactive session, where the parent gets its 30-minute check-ins, and 30 minutes in a session without a UI. Must be a positive integer no greater than `2147483647` (the largest delay a Node.js timer can honor, roughly 24.8 days); invalid or out-of-range values are ignored and the built-in defaults apply.
+Composite async runs (async chains, parallel tasks, and scripted workflows) stay unbounded at the top level by design. Each child is its own run and takes its agent's `timeoutMs`, else this value, else the background default above. Must be a positive integer no greater than `2147483647` (the largest delay a Node.js timer can honor, roughly 24.8 days); invalid or out-of-range values are ignored and the built-in defaults apply.
 
 ## `toolTimeoutMs`
 

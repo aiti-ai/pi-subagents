@@ -3,9 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { AgentSession, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { AgentSession, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
-import type { Static } from "typebox";
 import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, type AgentConfig, type AgentScope } from "../agents/agents.ts";
 import { resolveGlobalNpmRoot } from "../agents/global-npm-root.ts";
 import { clearRuntimeAgentsForPi, listRuntimeAgentConfigs, mergeRuntimeAgents } from "../agents/runtime-agent-registry.ts";
@@ -21,8 +20,8 @@ import { getAgentDir } from "../shared/utils.ts";
 import { isStaleExtensionContextError, withCachedUiContext } from "../shared/extension-context.ts";
 import { currentCompletionOwnerId } from "../shared/completion-owner.ts";
 import { cleanupOldChainDirs } from "../shared/settings.ts";
-import { clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage } from "../tui/render.ts";
-import { withTeachingNotes } from "../tui/teaching-notes.ts";
+import { capFoldedMainWindowResult, clearLegacyResultAnimationTimer, renderSubagentResult, renderSubagentSummary, setInlineWorkflowCoverage } from "../tui/render.ts";
+import { guideView, withHeldBadge, withTeachingNotes } from "../tui/teaching-notes.ts";
 import { getInspectorPlugins, registerInspectorEventListener } from "../inspectors/plugins.ts";
 import { SubagentFleetStatus, resolveFleetViewPlacement } from "../tui/fleet-status.ts";
 import { readMainThinkingLevel, setMainThinkingLevelSource } from "../tui/running-tone.ts";
@@ -50,7 +49,7 @@ import { listHerdrProjectPaneRoots, restoreHerdrProjectPaneSnapshots } from "../
 import { registerSubagentRpcBridge } from "./rpc.ts";
 import { clearSlashSnapshots, getSlashRenderableSnapshot, resolveSlashMessageDetails, restoreSlashFinalSnapshots, type SlashMessageDetails } from "../slash/slash-live-state.ts";
 import { createWaitExecute } from "../runs/background/wait-tool.ts";
-import { callNotes, createGuidedSubagentTool, formatGuide, noticeNotes, type CallFacts, type TaughtState } from "./guided-tool.ts";
+import { buildGuide, callNotes, createGuidedSubagentTool, noticeNotes, type CallFacts, type GuideReply, type TaughtState } from "./guided-tool.ts";
 import { registerPinnedTool, setDeclarationPinning } from "./declaration-pinning.ts";
 import { buildActiveRunsSection } from "./active-runs-prompt.ts";
 import { createWaitSubscriptionManager } from "../runs/background/wait-subscriptions.ts";
@@ -68,8 +67,7 @@ import { runtimeReplacedAbortReason } from "../workflows/workflow-reuse.ts";
 import { autoResumeFailureText, cancelPendingWorkflowAutoResumes, finishWorkflowAutoResume, planWorkflowAutoResumes, WORKFLOW_AUTO_RESUME_MESSAGE_TYPE, type PendingWorkflowAutoResume } from "../workflows/workflow-auto-resume.ts";
 import { recordWorkflowResumeRefusal, releaseWorkflowResumeClaim, resumedRunStarted } from "../workflows/workflow-resume-claim.ts";
 import { workflowResumeRefusal } from "../workflows/workflow-resume.ts";
-import { finalizeToolResult } from "./tool-result.ts";
-import { flattenSubagentToolOptions, prepareSubagentToolArguments } from "./subagent-options.ts";
+import { flattenSubagentToolOptions, liftArgsFields } from "./subagent-options.ts";
 import { collectGoalContinuationNotices } from "../missions/goal-driver.ts";
 import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
 import { createInterruptedElsewhereCollector } from "../runs/background/interrupted-elsewhere.ts";
@@ -500,6 +498,8 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const { startResultWatcher, transitionResultDelivery, primeExistingResults, stopResultWatcher } = resultWatcher;
 	const sessionSwitchGuard = createSessionSwitchGuard({
 		state, asyncDirRoot: DIRS.async, resultsDir: DIRS.results,
+		promptTimeoutMs: config.sessionSwitch?.promptTimeoutMs,
+		timeoutAnswer: config.sessionSwitch?.timeoutAnswer,
 		hasPendingResults: () => owedResultRunIds.size > 0 || completionNotifier.hasPendingDelivery() || resultWatcher.hasPendingResults(),
 		hasPendingSupervisorRequest: supervisorChannel.hasPendingRequests,
 	});
@@ -556,9 +556,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		expandTilde,
 		discoverAgents: discoverAgentsForRuntime,
 		discoverAgentsAll: (cwd, provider) => discoverAgentsAll(cwd, provider, { globalNpmRoot: globalRoot }),
-		onAgentsChanged: () => {
-			clearAgentDiscoveryCache();
-		},
+		onAgentsChanged: clearAgentDiscoveryCache,
 		activateSupervisorTransport: () => supervisorChannel.activateTransport(),
 		findPendingAsks: (target) => supervisorChannel.findPendingAsks(target),
 		refreshResultDelivery: () => refreshResultDelivery(),
@@ -591,7 +589,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	};
 
 	for (const customType of SUBAGENT_MESSAGE_TYPES) pi.registerMessageRenderer(customType, renderSubagentMessage);
-	const registerEntryRenderer = (pi as unknown as {
+	const registerEntryRenderer = (pi as {
 		registerEntryRenderer?: (customType: string, renderer: (entry: { customType: string; data?: unknown }, options: { expanded: boolean }, theme: ExtensionContext["ui"]["theme"]) => Component | undefined) => void;
 	}).registerEntryRenderer;
 	if (typeof registerEntryRenderer === "function") {
@@ -731,30 +729,27 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		disabledFeatures,
 	});
 
-
-	const guideFor = async (ctx: ExtensionContext): Promise<string> => {
+	const agentsFor = (ctx: ExtensionContext) => discoverAgentsForRuntime(ctx.cwd, "both", ctx.model?.provider, { projectTrusted: typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined }).agents;
+	const guideFor = async (ctx: ExtensionContext): Promise<GuideReply> => {
 		await waitForAgentDiscovery();
-		const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined;
-		return formatGuide(discoverAgentsForRuntime(ctx.cwd, "both", ctx.model?.provider, { projectTrusted }).agents, { canLaunch: true, disabled: disabledFeatures });
+		return buildGuide(agentsFor(ctx), { canLaunch: true, disabled: disabledFeatures });
 	};
 	const callFacts = (request: SubagentParamsLike, result: AgentToolResult<Details>, ctx: ExtensionContext): CallFacts => {
-		const params = request as Record<string, unknown>;
 		const facts: CallFacts = {};
 		if (result.isError || request.action !== undefined) return facts;
-		const launchCwd = path.resolve(ctx.cwd, typeof params.cwd === "string" ? params.cwd : ".");
-		if (params.worktree !== true) {
+		const launchCwd = path.resolve(ctx.cwd, typeof request.cwd === "string" ? request.cwd : ".");
+		if (request.worktree !== true) {
 			const runs = [...state.asyncJobs.values()]
-				.filter((job) => job.asyncId !== result.details?.asyncId && (job.status === "queued" || job.status === "running") && job.cwd === launchCwd)
+				.filter((job) => job.asyncId !== result.details.asyncId && (job.status === "queued" || job.status === "running") && job.cwd === launchCwd)
 				.map((job) => ({ label: job.agents?.[0] ?? job.mode ?? "run", id: job.asyncId.slice(0, 8) }));
 			if (runs.length > 0) facts.liveRunsInCwd = { cwd: launchCwd, runs };
 		}
-		if (params.toolBudget !== undefined && typeof params.agent === "string") {
-			const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : undefined;
-			const agent = discoverAgentsForRuntime(ctx.cwd, "both", ctx.model?.provider, { projectTrusted }).agents.find((candidate) => candidate.name === params.agent);
+		if (request.toolBudget !== undefined && typeof request.agent === "string") {
+			const agent = agentsFor(ctx).find((candidate) => candidate.name === request.agent);
 			if (agent?.acceptanceRole === "writer") facts.cappedWriter = agent.name;
 		}
 		const sessionFile = ctx.sessionManager.getSessionFile();
-		if (sessionFile && (params.context === "fork" || result.details?.context === "fork" || result.details?.context === "mixed")) {
+		if (sessionFile && (request.context === "fork" || result.details.context === "fork" || result.details.context === "mixed")) {
 			try {
 				const folder = path.join(path.dirname(sessionFile), path.basename(sessionFile, ".jsonl"), "forks");
 				let freeBytes: number | undefined;
@@ -775,10 +770,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		run: (id, request, nested, signal, onUpdate, ctx) => nested
 			? executeSubagentReady(id, request, new AbortController().signal, onUpdate, ctx)
 			: executeSubagentCollapsed(id, request, signal ?? new AbortController().signal, onUpdate, ctx),
-		renderCall(args, theme) {
+		renderCall(callArgs, theme, context) {
+			const args = liftArgsFields(callArgs);
 			const gap = " ".repeat(config.mainWindowRenderer?.horizontalSpacing ?? 1);
 			const title = theme.fg("toolTitle", theme.bold("subagent"));
 			const options = args.options && typeof args.options === "object" ? args.options as Record<string, unknown> : {};
+			const held = (line: string) => withHeldBadge(line, () => (context?.state as { heldForGuide?: boolean } | undefined)?.heldForGuide === true, `${gap}${theme.fg("warning", "[held for guide]")}`);
 			if (typeof args.action === "string") {
 				const target = typeof args.agent === "string" ? args.agent : "";
 				return new Text(
@@ -789,21 +786,18 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			if (Object.keys(args).length === 0) return new Text(`${title}${gap}guide`, 0, 0);
 			const preflight = options.preflight ?? args.preflight;
 			if (args.workflow !== undefined)
-				return new Text(
+				return held(
 					`${title}${gap}${theme.fg("accent", args.workflow === true || args.workflow === "true" ? "workflow (reply block)" : `workflow ${String(args.workflow)}`)}${args.async === true ? `${gap}${theme.fg("warning", "[async]")}` : ""}${preflight !== undefined ? `${gap}${theme.fg("dim", formatWorkflowPreflightCall(preflight))}` : ""}`,
-					0,
-					0,
 				);
 			const asyncLabel = args.async === true ? `${gap}${theme.fg("warning", "[async]")}` : "";
-			return new Text(
-				`${title}${gap}${theme.fg("accent", typeof args.agent === "string" ? args.agent : "?")}${asyncLabel}`,
-				0,
-				0,
-			);
+			return held(`${title}${gap}${theme.fg("accent", typeof args.agent === "string" ? args.agent : "?")}${asyncLabel}`);
 		},
 		renderResult(result, options, theme, context) {
 			clearLegacyResultAnimationTimer(context);
 			const renderedResult = { ...result, isError: context.isError };
+			if (result.details?.heldLaunch !== undefined && context.state) (context.state as { heldForGuide?: boolean }).heldForGuide = true;
+			const guide = context.isError || (options.expanded && !summaryInlineToolDisplay) ? undefined : guideView(result.details, theme, summaryInlineToolDisplay);
+			if (guide) return summaryInlineToolDisplay ? guide : withTeachingNotes(capFoldedMainWindowResult(guide, config.mainWindowRenderer, theme), renderedResult, false, theme);
 			return summaryInlineToolDisplay
 				? renderSubagentSummary(renderedResult, options, theme)
 				: withTeachingNotes(renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut), renderedResult, options.expanded, theme);

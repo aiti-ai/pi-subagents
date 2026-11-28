@@ -5,53 +5,40 @@ import { authorityConfirmTitle, managementActionAuthority, type AuthorityPolicyC
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { disabledFeatureSectionNotice, type DisabledFeatureSurface } from "../shared/disabled-features.ts";
 import { isStaleExtensionContextError } from "../shared/extension-context.ts";
-import type { Details } from "../shared/types.ts";
+import type { Details, GuideSummary } from "../shared/types.ts";
 import { finalizeToolResult } from "./tool-result.ts";
-import { prepareSubagentToolArguments } from "./subagent-options.ts";
+import { readReplyWorkflowScript } from "./reply-workflow-script.ts";
+import { isBlankValue, liftArgsFields, prepareSubagentToolArguments } from "./subagent-options.ts";
 
 export const SUBAGENT_TOOL_DESCRIPTION = "Delegate work to child agents and manage their runs. Call subagent({}) first for the guide: agents, fields, all actions.";
-export const SUBAGENT_TOOL_PARAMETERS = Type.Unsafe<Record<string, unknown>>({ type: "object", properties: {}, additionalProperties: true });
-const declaredString = { type: "string" } as const;
-export const SUBAGENT_TOOL_FIELD_PARAMETERS = Type.Unsafe<Record<string, unknown>>({
-	type: "object",
-	properties: {
-		action: declaredString, agent: declaredString, task: declaredString, id: declaredString, message: declaredString,
-		cwd: declaredString, context: declaredString, model: declaredString, output: declaredString,
-		label: declaredString, worktree: { type: "boolean" }, workflow: declaredString, args: { type: "object", additionalProperties: true },
-		topic: declaredString,
-	},
-	additionalProperties: true,
-});
-
-const modelsNeedingFields = new Set<string>();
-
-export function needsDeclaredFields(model: { provider?: string; id?: string } | undefined): boolean {
-	if (!model?.provider) return false;
-	if (model.provider === "xai") return true;
-	if (model.provider === "github-copilot" && model.id?.toLowerCase().includes("kimi")) return true;
-	return modelsNeedingFields.has(`${model.provider}/${model.id ?? ""}`);
-}
+export const SUBAGENT_TOOL_PARAMETERS = Type.Unsafe<Record<string, unknown>>({ type: "object", properties: { args: { type: "object", additionalProperties: true } }, additionalProperties: true });
 
 const TRUE_VALUED_FIELDS = new Set(["workflow", "async", "worktree", "all", "nonBlocking", "stopOnAttention", "clarify", "share", "fast", "foregroundOnly"]);
-const blankValue = (value: unknown) => value === true || value === "true" || value === null || value === "null"
-	|| (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0);
 
-export function isBlankCall(params: Record<string, unknown>): boolean {
+function isBlankCall(params: Record<string, unknown>): boolean {
 	const entries = Object.entries(params);
-	if (entries.length === 0) return true;
-	if (!entries.every(([, value]) => blankValue(value))) return false;
+	if (!entries.every(([, value]) => isBlankValue(value))) return false;
 	const realAsBlank = ([key, value]: [string, unknown]) => (TRUE_VALUED_FIELDS.has(key) && (value === true || value === "true"))
 		|| ((key === "args" || key === "options") && typeof value === "object" && value !== null);
 	return !entries.every(realAsBlank);
 }
 
-export function fieldsTaughtKey(model: { provider?: string; id?: string }): string {
-	return `fields:${model.provider}/${model.id ?? ""}`;
+export const BLANK_CALL_TEXT = 'This call\'s fields arrived empty or blank: this provider may drop fields the tool doesn\'t declare. Pass them inside args: subagent({args:{agent, task, …}}) or subagent({args:{action:"status"}}). The full guide: subagent({action:"guide"}).';
+
+const BLANK_WORKFLOW_TEXT = 'If workflow:"<name>" arrived as true or was dropped, put the whole call in args: subagent({args:{workflow:"<name>", args:{…}}}).';
+
+function blankedWorkflowName(request: Record<string, unknown>): boolean {
+	const args = request.args;
+	return request.workflow === true && request.workflowScript === undefined
+		&& typeof args === "object" && args !== null && !Array.isArray(args) && Object.keys(args).length > 0;
 }
 
-export const FIELDS_DECLARED_TEXT = "This call's fields arrived blank: this provider drops fields the tool doesn't declare. The tool now declares its main fields; call again.";
+function droppedWorkflowName(params: Record<string, unknown>, message: string): boolean {
+	return params.workflow === undefined && params.action === undefined
+		&& ["tasks", "chain"].some((key) => params[key] !== undefined && message.includes(`unknown field '${key}'`));
+}
 
-export interface GuideAgent {
+interface GuideAgent {
 	name: string;
 	description?: string;
 }
@@ -96,25 +83,44 @@ const MANAGE_GUIDE = `Manage (id from the launch reply, or a prefix):
 - {action:"wait", id} (or all:true) blocks, only when this same turn needs the result
 - also: list, get, models, doctor, validate, create, update, delete, dismiss
 - families: schedule, mission, worktree, lane, inspector, project, watchdog, command, refine
-- unsure? {action:"guide", topic:"<action, family or subject, e.g. workflows>"}; a wrong guess lists topics`;
+- unsure? {action:"guide", topic:"<action, family or subject, e.g. workflows>"}; a wrong guess lists topics
+- fields arrive blank? put them all in args: subagent({args:{agent, task, …}})`;
 
-export function formatGuide(agents: readonly GuideAgent[], options: { canLaunch: boolean; child?: boolean; disabled?: DisabledFeatureSurface }): string {
+const GUIDE_LAUNCH_ROW_SKIPS = new Set(["task", "label"]);
+const GUIDE_LAUNCH_ROW = [
+	LAUNCH_GUIDE.split("\n")[0]!.replace(/^Launch: /, "").replace("...", "…"),
+	...[...LAUNCH_GUIDE.matchAll(/^- (\w+):/gm)].map((match) => match[1]!).filter((field) => !GUIDE_LAUNCH_ROW_SKIPS.has(field)),
+];
+const GUIDE_MANAGE_ROW = [...MANAGE_GUIDE.matchAll(/^- \{action:"([\w.-]+)"/gm)].map((match) => match[1]!);
+
+function estimateTokens(text: string): number {
+	return Math.round(text.length / 2.3 / 50) * 50;
+}
+
+export interface GuideReply {
+	text: string;
+	summary?: GuideSummary;
+}
+
+export function buildGuide(agents: readonly GuideAgent[], options: { canLaunch: boolean; child?: boolean; disabled?: DisabledFeatureSurface }): GuideReply {
 	if (!options.canLaunch) {
-		return `subagent guide (child run). This child cannot launch runs. {action:"wait"} (or all:true) blocks until this child's own background work finishes. Ask your parent with contact_supervisor.`;
+		return { text: `subagent guide (child run). This child cannot launch runs. {action:"wait"} (or all:true) blocks until this child's own background work finishes. Ask your parent with contact_supervisor.` };
 	}
 	const intro = options.child
 		? `subagent guide (child run). Your launches are your own children and run in the background; their results do not wake you. Collect them with {action:"wait"} (or all:true) before you finish. Agent changes (create, update, delete …) are blocked here.`
-		: `subagent guide. Children run in the background; a finished child's result wakes you: keep working or end your turn. Don't poll. Not for messaging a Pi session that is already open; use a messaging tool for that.`;
+		: `subagent guide. Children run in the background; a finished child's result wakes you: keep working or end your turn. Don't poll. Not for messaging an open Pi session; use a messaging tool.`;
 	const names = new Set(agents.map((agent) => agent.name));
 	const writerVariant = (name: string) => name.endsWith("-writer") && names.has(name.slice(0, -"-writer".length));
-	const agentLines = agents.filter((agent) => !writerVariant(agent.name)).map((agent) => {
+	const listed = agents.filter((agent) => !writerVariant(agent.name));
+	const agentLines = listed.map((agent) => {
 		const summary = agentSummary(agent.description);
 		const writer = names.has(`${agent.name}-writer`) ? `; ${agent.name}-writer edits` : "";
 		return `- ${agent.name}${summary ? `: ${summary}` : ""}${writer}`;
 	});
 	const launch = options.disabled?.features.has("workflow-scripts") ? LAUNCH_GUIDE.replace(/\nParallel:[^]*$/, NO_SCRIPTS_GUIDE) : LAUNCH_GUIDE;
 	const notice = options.disabled ? disabledFeatureSectionNotice(options.disabled) : undefined;
-	return [intro, `${launch}\n${MANAGE_GUIDE}`, ...(notice ? [notice] : []), agentLines.length ? `Agents (as of now; {action:"list"} refreshes):\n${agentLines.join("\n")}` : "Agents: none found; {action:\"list\"} shows why."].join("\n\n");
+	const text = [intro, `${launch}\n${MANAGE_GUIDE}`, ...(notice ? [notice] : []), agentLines.length ? `Agents (as of now; {action:"list"} refreshes):\n${agentLines.join("\n")}` : "Agents: none found; {action:\"list\"} shows why."].join("\n\n");
+	return { text, summary: { tokens: estimateTokens(text), launch: GUIDE_LAUNCH_ROW, manage: GUIDE_MANAGE_ROW, agents: listed.map((agent) => agent.name) } };
 }
 
 const ACTION_TOPICS: Record<string, string> = {
@@ -153,30 +159,17 @@ export function actionTopicKey(name: string): string | undefined {
 	return undefined;
 }
 
-export function actionTopicText(key: string, action = key): string {
-	return `${ACTION_TOPICS[key]!}\nIf your fields arrive missing, pass them inside args: subagent({action:"${action}", args:{…}}).`;
+function actionTopicText(key: string, action = key): string {
+	return `${ACTION_TOPICS[key]!}\nIf your fields arrive missing, pass them inside args: subagent({args:{action:"${action}", …}}).`;
 }
-
-export function liftArgsFields(params: Record<string, unknown>): Record<string, unknown> {
-	const options = params.options && typeof params.options === "object" ? params.options as Record<string, unknown> : {};
-	const args = params.args;
-	if (!args || typeof args !== "object" || Array.isArray(args)) return params;
-	const workflow = params.workflow;
-	const hasWorkflow = workflow !== undefined && workflow !== "null" && workflow !== false && workflow !== "false";
-	if (hasWorkflow || options.script !== undefined) return params;
-	const { args: _args, ...rest } = params;
-	return { ...(args as Record<string, unknown>), ...rest };
-}
-
-export const EMPTY_CALL_TEXT = 'This call arrived with no fields. If you sent fields, this provider may drop them; pass the fields an action needs inside args. The full guide: subagent({action:"guide"}).';
 
 const TAUGHT_BY_GUIDE = new Set(["status", "steer", "resume", "stop", "interrupt", "wait", "reply", "list", "guide"]);
 
-export function rareActionTopic(action: string): string | undefined {
+function rareActionTopic(action: string): string | undefined {
 	return TAUGHT_BY_GUIDE.has(action) ? undefined : actionTopicKey(action);
 }
 
-export function misplacedGuideCall(action: string): string | undefined {
+function misplacedGuideCall(action: string): string | undefined {
 	const match = /^(?:(.+)\.guide|guide\.(.+))$/.exec(action);
 	if (!match) return undefined;
 	const topic = match[1] ?? match[2]!;
@@ -184,10 +177,6 @@ export function misplacedGuideCall(action: string): string | undefined {
 }
 
 const LIST_ID_ACTIONS = new Set(["stop", "interrupt", "dismiss"]);
-
-function listIdAsText(args: Record<string, unknown>): Record<string, unknown> {
-	return typeof args.action === "string" && LIST_ID_ACTIONS.has(args.action) && Array.isArray(args.id) ? { ...args, id: JSON.stringify(args.id) } : args;
-}
 
 function listedIds(params: Record<string, unknown>): string[] | undefined {
 	if (typeof params.action !== "string" || !LIST_ID_ACTIONS.has(params.action)) return undefined;
@@ -210,10 +199,10 @@ function listedIdsResult(ids: readonly string[], results: readonly AgentToolResu
 		const text = result.content.map((part) => part.type === "text" ? part.text : "").join(" ").replace(/\s*\n\s*/g, " ").trim();
 		return text.includes(ids[index]!) ? text : `${ids[index]}: ${text}`;
 	});
-	return { content: [{ type: "text", text: lines.join("\n") }], ...(results.every((result) => result.isError) ? { isError: true } : {}), details: { mode: "management", results: [] } };
+	return guideResult(lines.join("\n"), [], {}, results.every((result) => result.isError));
 }
 
-export function isLaunchRequest(params: Record<string, unknown>): boolean {
+function isLaunchRequest(params: Record<string, unknown>): boolean {
 	return params.action === undefined && (params.agent !== undefined || params.task !== undefined || params.workflow !== undefined || params.workflowScript !== undefined || params.tasks !== undefined || params.chain !== undefined);
 }
 
@@ -230,7 +219,7 @@ function launchPreview(request: Record<string, unknown>): string {
 		return typeof agent === "string" ? agent : Array.isArray(parallel) ? "parallel step" : "?";
 	});
 	const what = request.workflowScript !== undefined ? "a workflow script"
-		: request.workflow === true || request.workflow === "true" ? "a ```js workflow block"
+		: request.workflow === true ? "a ```js workflow block"
 		: typeof request.workflow === "string" ? `workflow ${request.workflow}`
 		: Array.isArray(request.tasks) ? `${request.tasks.length} in parallel: ${agents(request.tasks).join(", ")}`
 		: Array.isArray(request.chain) ? `a chain: ${agents(request.chain).join(" → ")}`
@@ -238,18 +227,18 @@ function launchPreview(request: Record<string, unknown>): string {
 	const parts = [what];
 	if (typeof request.task === "string" && request.task.trim()) parts.push(`task "${clip(request.task, 48)}"`);
 	if (typeof request.cwd === "string") parts.push(`cwd ${request.cwd}`);
-	if (request.worktree === true || request.worktree === "true") parts.push("in a worktree");
+	if (request.worktree === true) parts.push("in a worktree");
 	if (request.context === "fork") parts.push("forked context");
 	if (typeof request.model === "string") parts.push(`model ${request.model}`);
 	return `Would launch ${parts.join(", ")}.`;
 }
 
-export function holdText(request: Record<string, unknown>, sibling: boolean): string {
-	const block = request.workflow === true || request.workflow === "true" ? " Repeat the call with its ```js workflow block in that reply." : "";
+function holdText(request: Record<string, unknown>, preview: string, sibling: boolean, workflowHint: boolean): string {
+	const block = request.workflow === true ? " Repeat the call with its ```js workflow block in that reply." : "";
 	const held = sibling
 		? `Not launched yet: the guide came back in another subagent call of this same message. Read it, then call again to launch.${block}`
 		: `Not launched yet: this is the session's first subagent call, so here is the guide. Call again to launch.${block}`;
-	return `${held}\n${launchPreview(request)}`;
+	return `${held}\n${preview}${workflowHint ? `\n${BLANK_WORKFLOW_TEXT}` : ""}`;
 }
 
 export function nestedSubagentRequest(params: SubagentParamsLike, authorityPolicy: AuthorityPolicyConfig | undefined): SubagentParamsLike | string {
@@ -266,7 +255,7 @@ export function nestedSubagentRequest(params: SubagentParamsLike, authorityPolic
 			? `subagent action '${action}' cannot run from a codemode script: authorityPolicy.${authority.authority} is "confirm", so it would wait for the user to confirm.`
 			: params;
 	}
-	if ((params.workflow === true || params.workflow === "true") && params.workflowScript === undefined) {
+	if (params.workflow === true && params.workflowScript === undefined) {
 		return "subagent workflow:true reads a ```js block from the reply, which a codemode script has none of. Pass the script source as options.script, or a script path as workflow.";
 	}
 	if (params.async === false || params.clarify === true || params.foregroundOnly === true) {
@@ -275,7 +264,7 @@ export function nestedSubagentRequest(params: SubagentParamsLike, authorityPolic
 	return { ...params, async: true };
 }
 
-export function taughtInContext(ctx: Pick<ExtensionContext, "sessionManager">): Set<string> {
+function taughtInContext(ctx: Pick<ExtensionContext, "sessionManager">): Set<string> {
 	const taught = new Set<string>();
 	for (const entry of ctx.sessionManager.buildContextEntries()) {
 		const details = entry.type === "message" && entry.message.role === "toolResult" ? entry.message.details : entry.type === "custom_message" ? entry.details : undefined;
@@ -303,13 +292,11 @@ export class TaughtState {
 		this.keys.clear();
 		this.guideTurn = undefined;
 		if (ctx) this.sessionCtx = ctx;
-		let keys = new Set<string>();
 		try {
-			if (ctx) keys = taughtInContext(ctx);
+			if (ctx) for (const key of taughtInContext(ctx)) this.keys.add(key);
 		} catch (error) {
 			if (!isStaleExtensionContextError(error)) throw error;
 		}
-		for (const key of keys) this.keys.add(key);
 	}
 
 	nextTurn(): void {
@@ -333,7 +320,7 @@ export class TaughtState {
 }
 
 export const EVENT_NOTES = {
-	launch: 'Next: {action:"status", id} checks it; {action:"steer", id, message} redirects it; {action:"wait", id} only if this same turn needs the result. Completion wakes you: keep working or end your turn.',
+	launch: 'Next: {action:"status", id} checks it; {action:"steer", id, message} redirects it; {action:"wait", id} only if this same turn needs the result.',
 	childLaunch: 'Next: {action:"status", id} checks it; {action:"steer", id, message} redirects it. Its result does not wake you: collect it with {action:"wait", id} (or all:true) before you finish.',
 	worktree: "Worktree: the child edits its own git worktree, made from a clean checkout (untracked files count). One writer per folder: give each writer its own worktree; parallelize reading and review.",
 	workflow: 'Workflow scripts: a statement body with top-level await and an explicit return; no nested async functions or arrows. Every runs.run / runs.all item needs a stable key and a short verb + behavior label. Bind a report to a file with output:"plans/x.md" (a filename in the task text does not route output). runs.all resolves to an ordered array.',
@@ -351,7 +338,7 @@ function formatBytes(bytes: number): string {
 	return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
-export function forkNote(fork: { sessionBytes: number; folder: string; freeBytes?: number }): string {
+function forkNote(fork: { sessionBytes: number; folder: string; freeBytes?: number }): string {
 	const free = fork.freeBytes === undefined ? "" : `; ${formatBytes(fork.freeBytes)} free on that disk`;
 	return `Fork: the child got a copy of this session (${formatBytes(fork.sessionBytes)}) under ${fork.folder}${free}. Each fork adds one. Once a forked child is accepted or dropped and won't be resumed, delete its <run id> folder there; never one whose run is still active.`;
 }
@@ -366,10 +353,9 @@ export interface CallFacts {
 export function callNotes(request: SubagentParamsLike, result: AgentToolResult<Details>, facts: CallFacts): TeachingNote[] {
 	if (result.isError) return [];
 	const notes: TeachingNote[] = [];
-	const params = request as Record<string, unknown>;
-	if (isLaunchRequest(params)) {
+	if (isLaunchRequest(request as Record<string, unknown>)) {
 		const details = result.details;
-		if (details?.mode === "single" && details.runId && details.asyncId === undefined && !details.results.some((run) => run.detached)) {
+		if (details.mode === "single" && details.runId && details.asyncId === undefined && !details.results.some((run) => run.detached)) {
 			const id = details.runId.slice(0, 8);
 			const state = details.results.some((run) => run.interrupted) ? "paused" : "done";
 			notes.push({ text: `Run ${id} is ${state}. To continue it: subagent({action:"resume", id:"${id}", message})` });
@@ -377,8 +363,8 @@ export function callNotes(request: SubagentParamsLike, result: AgentToolResult<D
 			notes.push({ key: "event:launch", text: facts.child ? EVENT_NOTES.childLaunch : EVENT_NOTES.launch });
 		}
 		if (facts.fork) notes.push({ key: "event:fork", text: forkNote(facts.fork) });
-		if (params.worktree === true) notes.push({ key: "event:worktree", text: EVENT_NOTES.worktree });
-		if (params.workflow !== undefined || params.workflowScript !== undefined) notes.push({ key: "event:workflow", text: EVENT_NOTES.workflow });
+		if (request.worktree === true) notes.push({ key: "event:worktree", text: EVENT_NOTES.worktree });
+		if (request.workflow !== undefined || request.workflowScript !== undefined) notes.push({ key: "event:workflow", text: EVENT_NOTES.workflow });
 		if (facts.liveRunsInCwd && facts.liveRunsInCwd.runs.length > 0) {
 			const { cwd, runs } = facts.liveRunsInCwd;
 			const listed = runs.slice(0, 5).map((run) => `${run.label} ${run.id}`);
@@ -402,13 +388,15 @@ export function noticeNotes(runs: ReadonlyArray<{ agent: string; status: string 
 	return fresh.length ? { text: fresh.map(([, text]) => text).join("\n"), taught: fresh.map(([key]) => key) } : undefined;
 }
 
-export function guideResult(text: string, taught: string[], isError = false): AgentToolResult<Details> {
-	return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}), details: { mode: "management", results: [], ...(taught.length ? { taught } : {}) } };
+type GuideView = Pick<Details, "guide" | "heldLaunch" | "guideTopic">;
+
+function guideResult(text: string, taught: string[], view: GuideView = {}, isError = false): AgentToolResult<Details> {
+	return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}), details: { mode: "management", results: [], ...(taught.length ? { taught } : {}), ...view } };
 }
 
-export function withTeaching(result: AgentToolResult<Details>, notes: string[], taught: string[]): AgentToolResult<Details> {
+function withTeaching(result: AgentToolResult<Details>, notes: string[], taught: string[]): AgentToolResult<Details> {
 	if (notes.length === 0 && taught.length === 0) return result;
-	const details = result.details ?? { mode: "management", results: [] };
+	const details = result.details;
 	return {
 		...result,
 		content: notes.length ? [...result.content, ...notes.map((text) => ({ type: "text" as const, text }))] : result.content,
@@ -416,13 +404,13 @@ export function withTeaching(result: AgentToolResult<Details>, notes: string[], 
 	};
 }
 
-export interface TeachingNote {
+interface TeachingNote {
 	key?: string;
 	text: string;
 }
 
-export interface GuidedSubagentToolDeps {
-	guide(ctx: ExtensionContext): Promise<string>;
+interface GuidedSubagentToolDeps {
+	guide(ctx: ExtensionContext): Promise<GuideReply>;
 	flatten(params: Record<string, unknown>): SubagentParamsLike;
 	run(id: string, request: SubagentParamsLike, nested: boolean, signal: AbortSignal | undefined, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext): Promise<AgentToolResult<Details>>;
 	authorityPolicy?: AuthorityPolicyConfig;
@@ -439,24 +427,8 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 	pi.on("session_compact", (_event, ctx) => taught.invalidate(ctx));
 	pi.on("turn_start", () => taught.nextTurn());
 	const nestedCallIds = new Set<string>();
-	let emptyCallsInARow = 0;
 	pi.on("tool_call", (event) => {
 		if (event.toolName === "subagent" && event.parentToolCallId) nestedCallIds.add(event.toolCallId);
-	});
-	const declare = (fields: boolean) => {
-		const parameters = fields ? SUBAGENT_TOOL_FIELD_PARAMETERS : SUBAGENT_TOOL_PARAMETERS;
-		if (tool.parameters === parameters) return;
-		tool.parameters = parameters;
-		pi.registerTool(tool);
-	};
-	const fieldsFor = (model: { provider?: string; id?: string } | undefined) => needsDeclaredFields(model) || (model?.provider !== undefined && taught.has(fieldsTaughtKey(model)));
-	pi.on("session_start", (_event, ctx) => {
-		taught.ensure(ctx);
-		declare(fieldsFor(ctx?.model));
-	});
-	pi.on("model_select", (event) => {
-		taught.ensure();
-		declare(fieldsFor(event.model));
 	});
 	const tool: ToolDefinition<typeof SUBAGENT_TOOL_PARAMETERS, Details> = {
 		name: "subagent",
@@ -464,21 +436,15 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 		label: "Subagent",
 		description: SUBAGENT_TOOL_DESCRIPTION,
 		parameters: SUBAGENT_TOOL_PARAMETERS,
-		prepareArguments: (args) => listIdAsText(prepareSubagentToolArguments(args) as Record<string, unknown>),
+		prepareArguments: (args) => prepareSubagentToolArguments(args) as Record<string, unknown>,
 		async execute(id, rawParams, signal, onUpdate, ctx) {
 			const nested = nestedCallIds.delete(id);
 			taught.ensure(ctx);
-			const blank = !nested && taught.has("guide") && isBlankCall(rawParams as Record<string, unknown>);
-			const noFields = Object.keys(rawParams as Record<string, unknown>).length === 0;
-			emptyCallsInARow = blank && noFields ? emptyCallsInARow + 1 : 0;
-			if (blank) {
-				if (tool.parameters !== SUBAGENT_TOOL_FIELD_PARAMETERS && (!noFields || emptyCallsInARow >= 2)) {
-					const keys = ctx?.model?.provider ? taught.teach(fieldsTaughtKey(ctx.model)) : [];
-					if (ctx?.model?.provider) modelsNeedingFields.add(`${ctx.model.provider}/${ctx.model.id ?? ""}`);
-					declare(true);
-					return guideResult(FIELDS_DECLARED_TEXT, keys);
-				}
-				return guideResult(EMPTY_CALL_TEXT, []);
+			if (!nested && isBlankCall(rawParams)) {
+				if (taught.has("guide")) return guideResult(BLANK_CALL_TEXT, []);
+				taught.teach("guide");
+				const reply = await deps.guide(ctx);
+				return guideResult(`${BLANK_CALL_TEXT}\n\n${reply.text}`, ["guide"], reply.summary ? { guide: reply.summary } : {});
 			}
 			const prepared = prepareSubagentToolArguments(rawParams) as Record<string, unknown>;
 			const lifted = liftArgsFields(prepared);
@@ -487,15 +453,16 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 			const rawTopic = params.topic ?? options.topic;
 			const topic = rawTopic === "null" ? undefined : rawTopic;
 			const empty = Object.keys(params).length === 0;
-			if (empty && taught.has("guide")) return guideResult(EMPTY_CALL_TEXT, []);
+			if (empty && taught.has("guide")) return guideResult(BLANK_CALL_TEXT, []);
 			if (empty || (params.action === "guide" && topic === undefined)) {
-				taught.teach("guide");
-				return guideResult(await deps.guide(ctx), ["guide"]);
+				const again = taught.teach("guide").length === 0;
+				const reply = await deps.guide(ctx);
+				return guideResult(reply.text, ["guide"], reply.summary ? { guide: again ? { ...reply.summary, again } : reply.summary } : {});
 			}
 			const topicKey = params.action === "guide" && typeof topic === "string" ? actionTopicKey(topic) : undefined;
 			if (topicKey) {
 				taught.teach(`topic:${topicKey}`);
-				return guideResult(actionTopicText(topicKey, topic as string), [`topic:${topicKey}`]);
+				return guideResult(actionTopicText(topicKey, topic as string), [`topic:${topicKey}`], { guideTopic: { title: topic as string, lead: ACTION_TOPICS[topicKey]!.split(" Example:")[0]! } });
 			}
 			const misplaced = typeof params.action === "string" ? misplacedGuideCall(params.action) : undefined;
 			if (misplaced) throw new Error(misplaced);
@@ -508,41 +475,45 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 				const conflicts = ids ? (["runId", "dir"] as const).filter((key) => request[key] !== undefined) : [];
 				if (conflicts.length) throw new Error(`subagent: a list in id can't be combined with ${conflicts.join(" or ")}; put every target in id.`);
 			} catch (error) {
-				if (!firstCall) throw error;
+				let message = error instanceof Error ? error.message : String(error);
+				const hinted = lifted !== prepared && droppedWorkflowName(params, message);
+				if (hinted) message += `\n${BLANK_WORKFLOW_TEXT}`;
+				if (!firstCall) throw hinted ? new Error(message) : error;
 				taught.teach("guide");
-				return guideResult(`${error instanceof Error ? error.message : String(error)}\n\n${await deps.guide(ctx)}`, ["guide"], true);
+				return guideResult(`${message}\n\n${(await deps.guide(ctx)).text}`, ["guide"], {}, true);
 			}
-			if (deps.canLaunch !== false && isLaunchRequest(request as Record<string, unknown>)) {
+			const record = request as Record<string, unknown>;
+			const workflowHint = () => blankedWorkflowName(record) && (!ctx?.sessionManager || "error" in readReplyWorkflowScript(ctx.sessionManager, id));
+			if (deps.canLaunch !== false && isLaunchRequest(record)) {
+				const preview = launchPreview(record);
 				if (firstCall) {
 					taught.teach("guide");
-					return guideResult(`${holdText(request as Record<string, unknown>, false)}\n\n${await deps.guide(ctx)}`, ["guide"]);
+					const reply = await deps.guide(ctx);
+					return guideResult(`${holdText(record, preview, false, workflowHint())}\n\n${reply.text}`, ["guide"], { guide: reply.summary, heldLaunch: preview });
 				}
-				if (taught.guideArrivedThisTurn()) return guideResult(holdText(request as Record<string, unknown>, true), []);
+				if (taught.guideArrivedThisTurn()) return guideResult(holdText(record, preview, true, workflowHint()), [], { heldLaunch: preview });
 			}
 			let result: AgentToolResult<Details>;
 			const rare = request.action ? rareActionTopic(request.action) : undefined;
-			const record = request as Record<string, unknown>;
-			const replyHint = request.action === "reply" && (record.replyTo === undefined || record.message === undefined)
-				? 'If your fields arrive missing, pass them inside args: subagent({action:"reply", args:{replyTo, message}}).'
+			const replyHint = request.action === "reply" && (request.replyTo === undefined || request.message === undefined)
+				? 'If your fields arrive missing, pass them inside args: subagent({args:{action:"reply", replyTo, message}}).'
 				: undefined;
 			const runOne = async (one: SubagentParamsLike, runCtx: ExtensionContext = ctx): Promise<AgentToolResult<Details>> => {
 				try {
 					if (!nested) return await deps.run(id, one, false, signal, onUpdate, runCtx);
 					const scriptRequest = nestedSubagentRequest(one, deps.authorityPolicy);
-					return typeof scriptRequest === "string"
-						? { content: [{ type: "text", text: scriptRequest }], isError: true, details: { mode: "management", results: [] } }
-						: signal?.aborted
-							? { content: [{ type: "text", text: "subagent call was cancelled before it started; nothing was launched." }], isError: true, details: { mode: "management", results: [] } }
-							: await deps.run(id, scriptRequest, true, signal, onUpdate, ctx);
+					if (typeof scriptRequest === "string") return guideResult(scriptRequest, [], {}, true);
+					if (signal?.aborted) return guideResult("subagent call was cancelled before it started; nothing was launched.", [], {}, true);
+					return await deps.run(id, scriptRequest, true, signal, onUpdate, ctx);
 				} catch (error) {
-					return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "management", results: [] } };
+					return guideResult(error instanceof Error ? error.message : String(error), [], {}, true);
 				}
 			};
 			if (ids) {
 				const action = request.action!;
-				const confirm = !nested && ctx?.hasUI === true && managementActionAuthority(action, record.mode, deps.authorityPolicy)?.decision === "confirm";
+				const confirm = !nested && ctx?.hasUI === true && managementActionAuthority(action, request.mode, deps.authorityPolicy)?.decision === "confirm";
 				if (confirm && !await ctx.ui.confirm(authorityConfirmTitle(action, ids), `Authority policy requires confirmation before '${action}'.`)) {
-					result = { content: [{ type: "text", text: `Action '${action}' canceled; authority was not granted.` }], details: { mode: "management", results: [] } };
+					result = guideResult(`Action '${action}' canceled; authority was not granted.`, []);
 				} else {
 					const prompt = authorityConfirmTitle(action);
 					const runCtx = confirm
@@ -553,7 +524,7 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 					const results: AgentToolResult<Details>[] = [];
 					for (const entry of ids) {
 						results.push(signal?.aborted
-							? { content: [{ type: "text", text: `${entry}: skipped, the call was cancelled.` }], isError: true, details: { mode: "management", results: [] } }
+							? guideResult(`${entry}: skipped, the call was cancelled.`, [], {}, true)
 							: await runOne({ ...request, id: entry }, runCtx));
 					}
 					result = listedIdsResult(ids, results);
@@ -563,11 +534,14 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 			}
 			const notes: string[] = [];
 			const keys: string[] = [];
+			let attachedGuide: GuideSummary | undefined;
 			if (firstCall) {
 				const fresh = taught.teach("guide");
 				if (fresh.length) {
-					notes.push(await deps.guide(ctx));
+					const reply = await deps.guide(ctx);
+					notes.push(reply.text);
 					keys.push(...fresh);
+					if (reply.summary) attachedGuide = { ...reply.summary, attached: true };
 				}
 			}
 			const freshTopic = rare ? taught.teach(`topic:${rare}`).length > 0 : false;
@@ -576,12 +550,15 @@ export function createGuidedSubagentTool(pi: ExtensionAPI, deps: GuidedSubagentT
 				if (freshTopic) keys.push(`topic:${rare}`);
 			}
 			if (replyHint && result.isError) notes.push(replyHint);
+			if (result.isError && workflowHint()) notes.push(BLANK_WORKFLOW_TEXT);
 			for (const note of await deps.notes?.(request, result, ctx) ?? []) {
 				if (note.key && !taught.teach(note.key).length) continue;
 				notes.push(note.text);
 				if (note.key) keys.push(note.key);
 			}
-			return keys.length > 0 ? withTeaching(result, notes, keys) : finalizeToolResult(withTeaching(result, notes, keys));
+			const taughtResult = withTeaching(result, notes, keys);
+			if (keys.length === 0) return finalizeToolResult(taughtResult);
+			return attachedGuide ? { ...taughtResult, details: { ...taughtResult.details, guide: attachedGuide } } : taughtResult;
 		},
 		...(deps.renderCall ? { renderCall: deps.renderCall } : {}),
 		...(deps.renderResult ? { renderResult: deps.renderResult } : {}),
