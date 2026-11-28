@@ -1,5 +1,4 @@
 import { previewDisplayText } from "./display-text.ts";
-import { USER_IMAGES_NOTE_OPENING } from "../runs/shared/user-attached-images.ts"; // [aiti] keep the image-note suffix out of session-name excerpts
 import { PROMPT_REDACTED } from "./utils.ts";
 
 /**
@@ -40,7 +39,7 @@ export function deriveChildSessionName(input: {
 		rawLabel && rawLabel !== PROMPT_REDACTED
 			? rawLabel
 			: rawTask && rawTask !== PROMPT_REDACTED
-				? rawTask.split(USER_IMAGES_NOTE_OPENING)[0]!.trimEnd() // [aiti] the appended image note is context, not the request
+				? rawTask
 				: "";
 	const excerpt = excerptSource ? previewDisplayText(excerptSource, TASK_EXCERPT_MAX_CHARS) : "";
 	const base = agent && excerpt ? `${agent}: ${excerpt}` : agent || excerpt;

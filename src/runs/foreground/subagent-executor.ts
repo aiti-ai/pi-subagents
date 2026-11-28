@@ -50,7 +50,6 @@ import {
 	type SequentialStep,
 } from "../../shared/settings.ts";
 import { normalizeSkillInput } from "../../agents/skills.ts";
-import { buildUserImagesInstruction } from "../shared/user-attached-images.ts"; // [aiti] forward the parent's user-attached images to children
 import { buildAsyncRunnerSteps, DEFAULT_ASYNC_TIMEOUT_MS, executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable, workflowAwaitedAsyncResultPath } from "../background/async-execution.ts";
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
 import { steeringReceipt } from "../background/steering.ts";
@@ -3755,17 +3754,10 @@ async function runAsyncPath(data: ExecutionContextData, deps: ExecutorDeps): Pro
 		const modelOverrideFromParent = modelOrigin === "inherited";
 		const launchRuleError = applyWatchdogLaunchRules({ cwd: effectiveCwd, agent: a.name, model: modelOverride ?? (parentModel && `${parentModel.provider}/${parentModel.id}`), warn: (violation) => deps.watchdog?.displayRuleWarning(violation) });
 		if (launchRuleError) return toExecutionErrorResult(params, new Error(launchRuleError), data.contextPolicy.contextSummary);
-		// [aiti] append the parent's user-attached images to the task; fork children replay the parent transcript, resume children saw the original, and a remote machine cannot read this session's files, so all three skip the note
-		const imageNote = params.machine === undefined && params.resume === undefined && !shouldForkAgent(contextPolicy, params.agent!)
-			? await buildUserImagesInstruction(ctx)
-			: "";
-		const launchedTask = imageNote
-			? ((params.task ?? "") ? `${params.task}\n\n${imageNote}` : imageNote)
-			: (params.task ?? "");
 		const asyncResult = await executeAsyncSingle(id, compactOptional<Parameters<typeof executeAsyncSingle>[1]>({
 			toolCallId: data.toolCallId,
 			agent: params.agent!,
-			task: shouldForkAgent(contextPolicy, params.agent!) ? wrapForkTask(launchedTask) : launchedTask,
+			task: shouldForkAgent(contextPolicy, params.agent!) ? wrapForkTask(params.task ?? "") : (params.task ?? ""),
 			goal: params.task ?? "",
 			agentConfig: a,
 			recoveryAgentConfig: data.recoveryAgents.find((agent) => agent.name === params.agent),
@@ -4411,11 +4403,6 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		? `[Read from: ${readPaths.join(", ")}]\n\n`
 		: "";
 	task = readsInstruction + task;
-	// [aiti] append the parent's user-attached images to the task; fork children replay the parent transcript, resume children saw the original, and a remote machine cannot read this session's files, so all three skip the note
-	if (!foregroundMachine && !shouldForkAgent(contextPolicy, params.agent!) && params.resume === undefined) {
-		const imageNote = await buildUserImagesInstruction(ctx);
-		if (imageNote) task = task ? `${task}\n\n${imageNote}` : imageNote;
-	}
 	task = injectSingleOutputInstruction(task, outputPath, agentConfig, foregroundMachine);
 
 	let effectiveSkills: string[] | undefined;
