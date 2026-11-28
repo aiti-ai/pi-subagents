@@ -57,6 +57,7 @@ function agentSummary(description: string | undefined): string {
 
 const LAUNCH_GUIDE = `Launch: subagent({agent, task, ...})
 - task: the child starts cold: goal, cwd, what it may change, evidence, done-when, what to return, when to stop
+- images the user attached ride along: saved beside the session and appended to the child's task as readable paths (fork children see the originals)
 - cwd: working directory (default: yours)
 - context: "fresh" (default) or "fork" (the child gets this conversation)
 - model: "provider/id", optional thinking suffix :low|medium|high|xhigh
