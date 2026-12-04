@@ -8,9 +8,15 @@
 
 <https://github.com/user-attachments/assets/702554ec-faaf-4635-80aa-fb5d6e292fd1>
 
+## What's new in 0.91
+
+https://github.com/user-attachments/assets/859acad5-2fc0-4d10-b915-77c184de5c12
+
+The tool descriptions and skill are gone, replaced by one self-teaching subagent tool: its first call returns a guide, and each feature's first use comes back with a tip. It takes about 5x less context than 0.90 once your agent delegates, with every feature kept. In an interactive session, background runs without a `timeoutMs` no longer stop at 30 minutes; your agent gets a check-in instead. If your instructions load the `pi-subagents` skill, use `subagent({action:"guide"})` instead. See the [changelog](CHANGELOG.md) for everything else.
+
 ## About this fork
 
-This is [aiti-ai](https://github.com/aiti-ai)'s fork, published as `@aiti-ai/pi-subagents` for internal use. It exists to run pi-subagents as an embedded engine inside pi-web — a web-based Pi cockpit where subagent activity is surfaced through web panels instead of the terminal UI — while tracking upstream closely (merge-style sync of `upstream/main`; this branch is based on v0.86.0).
+This is [aiti-ai](https://github.com/aiti-ai)'s fork, published as `@aiti-ai/pi-subagents` for internal use. It exists to run pi-subagents as an embedded engine inside pi-web — a web-based Pi cockpit where subagent activity is surfaced through web panels instead of the terminal UI — while tracking upstream closely (merge-style sync of `upstream/main`; this branch is based on v0.90.0).
 
 Main changes compared to upstream:
 
@@ -19,6 +25,12 @@ Main changes compared to upstream:
 - **Packaging**: ships TypeScript sources and exposes a stable `./host` subpath for embedding hosts.
 
 Generic improvements from this fork are candidates for upstream pull requests; each one is cleaned of fork-specific packaging before being proposed. Two have already landed upstream (#3182 transcript-parsing move, #3186 async mutation evidence), which is why they no longer appear as fork deltas above.
+=======
+## What's new in 0.91
+
+https://github.com/user-attachments/assets/859acad5-2fc0-4d10-b915-77c184de5c12
+
+The tool descriptions and skill are gone, replaced by one self-teaching subagent tool: its first call returns a guide, and each feature's first use comes back with a tip. It takes about 5x less context than 0.90 once your agent delegates, with every feature kept. In an interactive session, background runs without a `timeoutMs` no longer stop at 30 minutes; your agent gets a check-in instead. If your instructions load the `pi-subagents` skill, use `subagent({action:"guide"})` instead. See the [changelog](CHANGELOG.md) for everything else.
 
 ## Install
 
