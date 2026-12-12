@@ -6,13 +6,14 @@ import { afterEach, describe, it } from "node:test";
 import { createSessionSwitchGuard, type SessionSwitchContext } from "../../src/extension/session-switch.ts";
 import { updateActiveRunIndex } from "../../src/runs/background/active-run-index.ts";
 import { PI_SUBAGENTS_HOST_ENV } from "../../src/host/detect.ts";
-import { PI_SUBAGENTS_LANG_ENV, resetUiLangForTest, resolveUiLang, uiText } from "../../src/host/ui-lang.ts";
+import { PI_SUBAGENTS_LANG_ENV, PI_WEB_LOCALE_ENV, resetUiLangForTest, resolveUiLang, uiText } from "../../src/host/ui-lang.ts";
 import type { AsyncJobState, SubagentState } from "../../src/shared/types.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
 	resetUiLangForTest();
 	delete process.env[PI_SUBAGENTS_LANG_ENV];
+	delete process.env[PI_WEB_LOCALE_ENV];
 	delete process.env[PI_SUBAGENTS_HOST_ENV];
 	for (const cleanup of cleanups.splice(0)) cleanup();
 });
@@ -25,33 +26,43 @@ function setEnv(name: string, value: string | undefined): void {
 describe("[aiti] ui-lang", () => {
 	it("defaults to zh on the pi-web host, en on the upstream pi host, with explicit overrides", () => {
 		setEnv(PI_SUBAGENTS_LANG_ENV, undefined);
+		setEnv(PI_WEB_LOCALE_ENV, undefined);
 		setEnv(PI_SUBAGENTS_HOST_ENV, undefined);
 		assert.equal(resolveUiLang(), "en", "upstream pi host keeps English (zero upstream impact)");
 		resetUiLangForTest();
 		setEnv(PI_SUBAGENTS_HOST_ENV, "pi-web");
 		assert.equal(resolveUiLang(), "zh", "the pi-web host gets Chinese");
 		resetUiLangForTest();
-		setEnv(PI_SUBAGENTS_LANG_ENV, "en");
-		assert.equal(resolveUiLang(), "en", "PI_SUBAGENTS_LANG overrides the host default");
+		setEnv(PI_WEB_LOCALE_ENV, "en");
+		assert.equal(resolveUiLang(), "en", "PI_WEB_LOCALE follows the browser's UI language");
 		resetUiLangForTest();
-		setEnv(PI_SUBAGENTS_LANG_ENV, "zh-TW");
-		setEnv(PI_SUBAGENTS_HOST_ENV, undefined);
+		setEnv(PI_WEB_LOCALE_ENV, "zh-CN");
 		assert.equal(resolveUiLang(), "zh");
 		resetUiLangForTest();
+		setEnv(PI_WEB_LOCALE_ENV, "ko");
+		assert.equal(resolveUiLang(), "zh", "unsupported web locales fall back to the host default");
+		resetUiLangForTest();
+		setEnv(PI_SUBAGENTS_LANG_ENV, "en");
+		assert.equal(resolveUiLang(), "en", "PI_SUBAGENTS_LANG overrides PI_WEB_LOCALE");
+		resetUiLangForTest();
+		setEnv(PI_SUBAGENTS_LANG_ENV, "zh-TW");
+		setEnv(PI_WEB_LOCALE_ENV, "en");
+		assert.equal(resolveUiLang(), "zh", "the explicit zh override beats an English web locale");
+		resetUiLangForTest();
 		setEnv(PI_SUBAGENTS_LANG_ENV, "garbage");
-		assert.equal(resolveUiLang(), "en", "garbage falls back to the host default");
+		assert.equal(resolveUiLang(), "en", "garbage falls through to PI_WEB_LOCALE");
 	});
 
 	it("uiText picks per the resolved language and caches across calls", () => {
 		setEnv(PI_SUBAGENTS_LANG_ENV, undefined);
-		setEnv(PI_SUBAGENTS_HOST_ENV, "pi-web");
-		resetUiLangForTest();
-		assert.equal(uiText("Stop", "停止"), "停止");
-		// A later env change must not flip already-resolved strings mid-process.
-		setEnv(PI_SUBAGENTS_LANG_ENV, "en");
-		assert.equal(uiText("Stop", "停止"), "停止");
+		setEnv(PI_WEB_LOCALE_ENV, "en");
 		resetUiLangForTest();
 		assert.equal(uiText("Stop", "停止"), "Stop");
+		// A later env change must not flip already-resolved strings mid-process.
+		setEnv(PI_WEB_LOCALE_ENV, "zh-CN");
+		assert.equal(uiText("Stop", "停止"), "Stop");
+		resetUiLangForTest();
+		assert.equal(uiText("Stop", "停止"), "停止");
 	});
 });
 
