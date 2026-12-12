@@ -17,9 +17,9 @@ import type { AsyncJobState } from "../../shared/types.ts";
 import type { AsyncWidgetLayout } from "../../shared/types.ts";
 import { resolveHostCaps } from "../caps.ts";
 
-export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], initiallyCollapsed = false, layout: AsyncWidgetLayout = "adaptive"): void {
+export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], initiallyCollapsed = false, layout: AsyncWidgetLayout = "adaptive", fleetCommand = false): void {
 	if (!resolveHostCaps().widget) return;
-	renderTuiWidget(ctx, jobs, initiallyCollapsed, layout);
+	renderTuiWidget(ctx, jobs, initiallyCollapsed, layout, fleetCommand);
 }
 
 export function widgetRenderKey(job: AsyncJobState, expanded = false): string {
