@@ -59,6 +59,7 @@ import { handleSubagentSteeringNotice, type SubagentSteeringMessageDetails } fro
 import { SUBAGENT_CHILD_ENV, SUBAGENT_PARENT_SESSION_ENV } from "../runs/shared/child-runtime-config.ts";
 import { disposeChildSessionsForParent } from "../runs/shared/child-session.ts";
 import { resolveHostCaps } from "../host/caps.ts"; // [aiti] host capability gating (turns TUI carrier surfaces off under pi-web)
+import { uiText } from "../host/ui-lang.ts"; // [aiti] bilingual user-facing chrome strings
 import { resolveCurrentSubagentCapabilityCeiling } from "../runs/shared/capability-ceiling.ts";
 import { loadConfig, resolveAsyncByDefault, resolveConfigDefaultTimeoutMs, resolveScheduledStoreRoot } from "./config.ts";
 import { formatWorkflowPreflightSummary, normalizeWorkflowPreflight } from "../workflows/workflow-preflight.ts";
@@ -817,7 +818,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			if (ctx.hasUI && ctx.signal?.aborted && !takeCompactionAbort(ctx.sessionManager)) {
 				parentWake.userAborted();
 				const active = activeAsyncJobCount();
-				if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active${slashCommandsEnabled ? " · /subagents-stop" : ""}`, "info");
+				if (active > 0) ctx.ui.notify(`${uiText(`${active} background subagent run${active === 1 ? " is" : "s are"} still active`, `${active} 个后台子代理仍在运行`)}${slashCommandsEnabled ? ` · ${uiText("see /subagents-stop", "可用 /subagents-stop 停止")}` : ""}`, "info");
 			}
 			// A headless host may dispose the session as soon as this turn settles, so hand
 			// finished results to Pi now; Pi runs the queued completion turn after agent_end.

@@ -9,6 +9,7 @@
  */
 export { PI_SUBAGENTS_HOST_ENV, detectHost, isPiWebHost, type AitiHost } from "./detect.ts";
 export { PI_HOST_CAPS, PI_WEB_HOST_CAPS, resolveHostCaps, type HostCaps } from "./caps.ts";
+export { PI_SUBAGENTS_LANG_ENV, resolveUiLang, uiText, resetUiLangForTest, type UiLang } from "./ui-lang.ts";
 
 /**
  * Subagent RPC channel (§5.4 /web attach bridge) env conventions:

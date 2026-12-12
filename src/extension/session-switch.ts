@@ -1,5 +1,6 @@
 import type { ExtensionContext, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import { isActiveAsyncState } from "../runs/background/active-run-index.ts";
+import { uiText } from "../host/ui-lang.ts";
 import { listAsyncRuns } from "../runs/background/async-status.ts";
 import { reconcileNestedAsyncDescendants } from "../runs/background/stale-run-reconciler.ts";
 import { ownsRun } from "../runs/shared/run-ownership.ts";
@@ -8,11 +9,14 @@ import { keepSessionWork, releaseSessionWork } from "../shared/session-successio
 import type { NestedRouteInfo, SessionSwitchAnswer, SubagentState } from "../shared/types.ts";
 import { readStatus } from "../shared/utils.ts";
 
-const STAY = "Stay here";
-const TAKE = "Switch and take the work";
-const LEAVE = "Switch and leave the work here";
+// Option labels resolve through uiText so the strings a dialog offers and the labels its
+// answers are compared against always come from the same resolved language.
+const stayOption = () => uiText("Stay here", "留在这里");
+const takeOption = () => uiText("Switch and take the work", "切换并带走工作");
+const leaveOption = () => uiText("Switch and leave the work here", "切换并把工作留在这里");
 const RPC_PROMPT_TIMEOUT_MS = 60_000;
-const ANSWER_LABELS: Record<SessionSwitchAnswer, string> = { take: TAKE, leave: LEAVE, stay: STAY };
+const answerLabel = (answer: SessionSwitchAnswer): string =>
+	answer === "take" ? takeOption() : answer === "leave" ? leaveOption() : stayOption();
 
 type SwitchReason = "new" | "resume" | "fork";
 
@@ -91,13 +95,13 @@ export function createSessionSwitchGuard(deps: SessionSwitchDeps) {
 				const questions = deps.hasPendingSupervisorRequest();
 				if (runs === 0 && !nested && !results && !questions) return;
 				const title = [
-					"pi-subagents: switch sessions?",
+					uiText("pi-subagents: switch sessions?", "pi-subagents：要切换会话吗？"),
 					"",
-					"Background subagent work in this session:",
-					...(runs > 0 ? [`  ${runs} run${runs === 1 ? "" : "s"} queued or running`] : []),
-					...(nested ? ["  Nested subagents still running"] : []),
-					...(results ? ["  Undelivered results"] : []),
-					...(questions ? ["  Questions awaiting a reply"] : []),
+					uiText("Background subagent work in this session:", "本会话有后台子代理工作："),
+					...(runs > 0 ? [`  ${uiText(`${runs} run${runs === 1 ? "" : "s"} queued or running`, `${runs} 个运行排队中或进行中`)}`] : []),
+					...(nested ? [`  ${uiText("Nested subagents still running", "嵌套子代理仍在运行")}`] : []),
+					...(results ? [`  ${uiText("Undelivered results", "有未交付的结果")}`] : []),
+					...(questions ? [`  ${uiText("Questions awaiting a reply", "有等待回复的问题")}`] : []),
 				].join("\n");
 				const configuredTimeoutMs = deps.promptTimeoutMs !== undefined && deps.promptTimeoutMs > 0 ? deps.promptTimeoutMs : undefined;
 				// `ui.select` resolves undefined for a dismissal and for its own countdown, which Pi's TUI rounds up to whole
@@ -106,16 +110,16 @@ export function createSessionSwitchGuard(deps: SessionSwitchDeps) {
 				const timer = deadline ? setTimeout(() => deadline.abort(), configuredTimeoutMs) : undefined;
 				let choice: string | undefined;
 				try {
-					choice = await ctx.ui.select(title, [STAY, TAKE, LEAVE], deadline
+					choice = await ctx.ui.select(title, [stayOption(), takeOption(), leaveOption()], deadline
 						? { signal: AbortSignal.any([lifetime.signal, deadline.signal]) }
 						: { signal: lifetime.signal, timeout: ctx.mode === "rpc" ? RPC_PROMPT_TIMEOUT_MS : undefined });
 				} finally {
 					clearTimeout(timer);
 				}
 				if (lifetime.signal.aborted || deps.state.currentSessionId !== sessionId) return { cancel: true };
-				const answer = choice ?? (deadline?.signal.aborted ? ANSWER_LABELS[deps.timeoutAnswer ?? "take"] : undefined);
-				if (answer === TAKE) return;
-				if (answer === LEAVE) {
+				const answer = choice ?? (deadline?.signal.aborted ? answerLabel(deps.timeoutAnswer ?? "take") : undefined);
+				if (answer === takeOption()) return;
+				if (answer === leaveOption()) {
 					leave = { sessionId, reason };
 					return;
 				}
@@ -123,7 +127,7 @@ export function createSessionSwitchGuard(deps: SessionSwitchDeps) {
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				// Pi ignores thrown switch hooks; always return cancel, even if the UI is stale.
-				try { if (!lifetime.signal.aborted) ctx.ui.notify(`Session switch cancelled: ${message}`, "warning"); }
+				try { if (!lifetime.signal.aborted) ctx.ui.notify(uiText(`Session switch cancelled: ${message}`, `已取消切换会话：${message}`), "warning"); }
 				catch { /* The context may already be stale. */ }
 				return { cancel: true };
 			} finally {
