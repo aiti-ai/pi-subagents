@@ -24,10 +24,16 @@ import { isPiWebHost } from "./detect.ts";
 
 export type UiLang = "en" | "zh";
 
+let cachedSnapshot: string | undefined;
 let cachedLang: UiLang | undefined;
 
 export function resolveUiLang(env: NodeJS.ProcessEnv = process.env): UiLang {
-	if (cachedLang) return cachedLang;
+	// Cache keyed on the raw input snapshot (not just the result): an in-process pi reads the
+	// SERVER's env, which the host can update per request (PI_WEB_LOCALE follows the browser),
+	// so a changed snapshot must re-resolve. A spawned child's env never changes → stable.
+	const host = isPiWebHost(env) ? "w" : "p";
+	const snapshot = `${env[PI_SUBAGENTS_LANG_ENV] ?? ""}|${env[PI_WEB_LOCALE_ENV] ?? ""}|${host}`;
+	if (cachedLang !== undefined && cachedSnapshot === snapshot) return cachedLang;
 	const explicit = String(env[PI_SUBAGENTS_LANG_ENV] ?? "").trim().toLowerCase();
 	if (explicit === "en" || explicit.startsWith("en-")) cachedLang = "en";
 	else if (explicit === "zh" || explicit.startsWith("zh-")) cachedLang = "zh";
@@ -35,8 +41,9 @@ export function resolveUiLang(env: NodeJS.ProcessEnv = process.env): UiLang {
 		const webLocale = String(env[PI_WEB_LOCALE_ENV] ?? "").trim().toLowerCase();
 		if (webLocale.startsWith("en")) cachedLang = "en";
 		else if (webLocale.startsWith("zh")) cachedLang = "zh";
-		else cachedLang = isPiWebHost(env) ? "zh" : "en";
+		else cachedLang = host === "w" ? "zh" : "en";
 	}
+	cachedSnapshot = snapshot;
 	return cachedLang;
 }
 
@@ -47,5 +54,5 @@ export function uiText(en: string, zh: string): string {
 
 /** Test seam: drop the cached language so the next resolve reads the environment again. */
 export function resetUiLangForTest(): void {
-	cachedLang = undefined;
+	cachedSnapshot = undefined;
 }

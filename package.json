@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "@aiti-ai/pi-subagents",
-  "version": "0.90.0-aiti.6",
+  "version": "0.90.0-aiti.8",
   "description": "[aiti fork] Pi extension for single-agent delegation and scripted multi-agent workflows",
   "author": "Nico Bailon",
   "license": "MIT",

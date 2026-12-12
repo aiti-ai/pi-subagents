@@ -53,14 +53,17 @@ describe("[aiti] ui-lang", () => {
 		assert.equal(resolveUiLang(), "en", "garbage falls through to PI_WEB_LOCALE");
 	});
 
-	it("uiText picks per the resolved language and caches across calls", () => {
+	it("uiText follows the env snapshot: stable while unchanged, re-resolves on change", () => {
 		setEnv(PI_SUBAGENTS_LANG_ENV, undefined);
 		setEnv(PI_WEB_LOCALE_ENV, "en");
 		resetUiLangForTest();
 		assert.equal(uiText("Stop", "停止"), "Stop");
-		// A later env change must not flip already-resolved strings mid-process.
-		setEnv(PI_WEB_LOCALE_ENV, "zh-CN");
+		// Same snapshot → cached result, even across calls.
 		assert.equal(uiText("Stop", "停止"), "Stop");
+		// An in-process pi reads the server's env, which pi-web updates when the operator
+		// switches the web-UI language: a changed snapshot must re-resolve (the feature).
+		setEnv(PI_WEB_LOCALE_ENV, "zh-CN");
+		assert.equal(uiText("Stop", "停止"), "停止");
 		resetUiLangForTest();
 		assert.equal(uiText("Stop", "停止"), "停止");
 	});
