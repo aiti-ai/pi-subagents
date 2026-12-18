@@ -62,7 +62,7 @@ describe("native child launch with PI_SUBAGENT_STRICT_THINKING", () => {
 
 	function factory(events: string[]) {
 		const pi = {
-			ModelRuntime: { create: async () => ({ refresh: async () => {} }) },
+			ModelRuntime: { create: async () => ({ refresh: async () => {}, getModels: () => [] }) },
 			SettingsManager: { create: () => ({}) },
 			DefaultResourceLoader: class { async reload() {} getExtensions() { return { extensions: [], errors: [], runtime: { pendingProviderRegistrations: [], pendingNativeProviderRegistrations: [] } }; } },
 			SessionManager: { inMemory: () => ({}) },
@@ -95,7 +95,7 @@ describe("native child launch with PI_SUBAGENT_STRICT_THINKING", () => {
 		hooks: [],
 		noSkills: true,
 		noContextFiles: true,
-		runtime: { fanoutChild: false, depth: 1, fast: false },
+		runtime: { fanoutChild: false, depth: 1 },
 	};
 
 	it("starts the child at Pi's adjusted level when unset", async () => {
