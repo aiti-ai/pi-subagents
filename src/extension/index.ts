@@ -35,6 +35,7 @@ import { createResultWatcher } from "../runs/background/result-watcher.ts";
 import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
 import { createScheduledRunManager } from "../runs/background/scheduled-runs.ts";
 import { registerSlashCommands } from "../slash/slash-commands.ts";
+import { registerHumanLaunchCommand } from "../slash/launch-command.ts";
 import { ADMIN_MESSAGE_TYPE } from "../slash/subagents-admin.ts";
 import { registerPromptTemplateDelegationBridge } from "../slash/prompt-template-bridge.ts";
 import { registerMainWatchdog } from "../watchdog/register-main.ts";
@@ -858,6 +859,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		})
 		: { dispose() {} };
 
+	// [aiti] pi-web has no slash surface, but the web launch dialog needs one command.
+	// It reuses the slash run path so the child is a normal run the parent's tools own.
+	const disposeLaunchCommand = !resolveHostCaps().slash && slashCommandsEnabled
+		? registerHumanLaunchCommand(pi)
+		: { dispose() {} };
+
 	let visibleControlNotices = new Set<string>();
 	const activeHerdrRuns = () => projectActiveHerdrRuns(state);
 	const herdrStatusBridge = registerHerdrStatusBridge({
@@ -1112,6 +1119,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 					// Best effort cleanup during shutdown or reload.
 				}
 			}
+			disposeLaunchCommand.dispose();
 			disposeSlashCommands.dispose();
 			slashBridge.cancelAll();
 			slashBridge.dispose();

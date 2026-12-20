@@ -528,11 +528,12 @@ function persistSlashSessionSnapshot(ctx: ExtensionContext): void {
 	}
 }
 
-async function runSlashSubagent(
+export async function runSlashSubagent(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	params: SubagentParamsLike,
 	signal?: AbortSignal,
+	options?: { notice?: string },
 ): Promise<void> {
 	if (signal?.aborted) return;
 	const initialHasUI = slashHasUI(ctx);
@@ -545,7 +546,9 @@ async function runSlashSubagent(
 	}
 	const requestId = randomUUID();
 	const initialDetails = buildSlashInitialResult(requestId, params);
-	const initialText = extractSlashMessageText(initialDetails.result.content) || "Running subagent...";
+	const initialText = [options?.notice, extractSlashMessageText(initialDetails.result.content) || "Running subagent..."]
+		.filter((part): part is string => Boolean(part))
+		.join("\n\n");
 	try {
 		pi.sendMessage({
 			customType: SLASH_RESULT_TYPE,
