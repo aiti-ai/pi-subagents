@@ -103,21 +103,14 @@ export function createSessionSwitchGuard(deps: SessionSwitchDeps) {
 					...(results ? [`  ${uiText("Undelivered results", "有未交付的结果")}`] : []),
 					...(questions ? [`  ${uiText("Questions awaiting a reply", "有等待回复的问题")}`] : []),
 				].join("\n");
-				const configuredTimeoutMs = deps.promptTimeoutMs !== undefined && deps.promptTimeoutMs > 0 ? deps.promptTimeoutMs : undefined;
 				// `ui.select` resolves undefined for a dismissal and for its own countdown, which Pi's TUI rounds up to whole
 				// seconds, so an operator-set bound is this guard's timer: only it firing answers `timeoutAnswer`.
-				const deadline = configuredTimeoutMs === undefined ? undefined : new AbortController();
-				const timer = deadline ? setTimeout(() => deadline.abort(), configuredTimeoutMs) : undefined;
-				let choice: string | undefined;
-				try {
-					choice = await ctx.ui.select(title, [stayOption(), takeOption(), leaveOption()], deadline
-						? { signal: AbortSignal.any([lifetime.signal, deadline.signal]) }
-						: { signal: lifetime.signal, timeout: ctx.mode === "rpc" ? RPC_PROMPT_TIMEOUT_MS : undefined });
-				} finally {
-					clearTimeout(timer);
-				}
+				const deadline = deps.promptTimeoutMs ? AbortSignal.timeout(deps.promptTimeoutMs) : undefined;
+				const choice = await ctx.ui.select(title, [stayOption(), takeOption(), leaveOption()], deadline
+					? { signal: AbortSignal.any([lifetime.signal, deadline]) }
+					: { signal: lifetime.signal, timeout: ctx.mode === "rpc" ? RPC_PROMPT_TIMEOUT_MS : undefined });
 				if (lifetime.signal.aborted || deps.state.currentSessionId !== sessionId) return { cancel: true };
-				const answer = choice ?? (deadline?.signal.aborted ? answerLabel(deps.timeoutAnswer ?? "take") : undefined);
+				const answer = choice ?? (deadline?.aborted ? answerLabel(deps.timeoutAnswer ?? "take") : undefined);
 				if (answer === takeOption()) return;
 				if (answer === leaveOption()) {
 					leave = { sessionId, reason };
