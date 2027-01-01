@@ -7,8 +7,10 @@ import { isStaleExtensionContextError } from "../shared/extension-context.ts";
 import { getAgentDir } from "../shared/utils.ts";
 
 // major.minor.patch as one comparable number; undefined for anything else.
-const versionNumber = (version: unknown) => typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)
-	? version.split(".").reduce((total, part) => total * 1e6 + Number(part), 0)
+// [aiti] Fork versions carry a prerelease suffix (0.91.0-aiti.N); accept and ignore it so the
+// numeric triplet still compares and the state directory gets created on fresh installs.
+const versionNumber = (version: unknown) => typeof version === "string" && /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(version)
+	? (version.split("-")[0] ?? version).split(".").reduce((total, part) => total * 1e6 + Number(part), 0)
 	: undefined;
 
 export async function showUpgradeNotice(
@@ -25,6 +27,8 @@ export async function showUpgradeNotice(
 		const current = versionNumber(version);
 		if (current === undefined || previous === current) return;
 		try {
+			// Herdr placement locks live under this directory and refuse it unless it is private.
+			await fs.promises.mkdir(stateDir, { recursive: true, mode: 0o700 });
 			writeAtomicJson(statePath, { version });
 		} catch {
 			// Read-only installs cannot record the seen version. Without it the notice would repeat on every start, so skip it.

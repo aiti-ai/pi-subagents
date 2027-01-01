@@ -2,7 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { THINKING_LEVELS, type ThinkingLevel } from "../shared/model-info.ts";
 import { getAgentDir, getProjectConfigDir } from "../shared/utils.ts";
-import { withSettingsFileLease } from "../shared/settings-file-lease.ts";
+import { readSettingsFileStrict, withSettingsFileLease, writeSettingsFile } from "../shared/settings-file-lease.ts";
+import { isRecord } from "../shared/is-record.ts";
 import {
 	WATCHDOG_WARNING_SEVERITIES,
 	type ResolvedWatchdogConfig,
@@ -132,10 +133,6 @@ function cloneDefaultConfig(): ResolvedWatchdogConfig {
 	};
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function sourceName(meta: ParseMeta): string {
 	return meta.path ? `'${meta.path}'` : "session override";
 }
@@ -155,7 +152,7 @@ function assertKnownFields(input: Record<string, unknown>, allowed: Set<string>,
 }
 
 function parseObject(value: unknown, field: string, meta: ParseMeta): Record<string, unknown> {
-	if (isPlainObject(value)) return value;
+	if (isRecord(value)) return value;
 	throw invalid(meta, field, "an object");
 }
 
@@ -336,29 +333,6 @@ function parseSettingsObject(settings: Record<string, unknown>, meta: ParseMeta)
 	return parseWatchdogPatch(subagents.watchdog, "subagents.watchdog", meta);
 }
 
-function readSettingsFileStrict(filePath: string): Record<string, unknown> {
-	if (!fs.existsSync(filePath)) return {};
-	let raw: string;
-	try {
-		raw = fs.readFileSync(filePath, "utf-8");
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Failed to read settings file '${filePath}': ${message}`, { cause: error });
-	}
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Failed to parse settings file '${filePath}': ${message}`, { cause: error });
-	}
-	if (!isPlainObject(parsed)) {
-		throw new Error(`Settings file '${filePath}' must contain a JSON object.`);
-	}
-	return parsed;
-}
-
 function isDirectory(dir: string): boolean {
 	try {
 		return fs.statSync(dir).isDirectory();
@@ -395,7 +369,7 @@ function deepMerge<T extends Record<string, unknown>>(base: T, patch: Record<str
 	const next: Record<string, unknown> = { ...base };
 	for (const [key, value] of Object.entries(patch)) {
 		const current = next[key];
-		next[key] = isPlainObject(current) && isPlainObject(value) ? deepMerge(current, value) : value;
+		next[key] = isRecord(current) && isRecord(value) ? deepMerge(current, value) : value;
 	}
 	return next as T;
 }
@@ -431,7 +405,7 @@ export function resolveWatchdogConfigStrict(cwd: string, options: { session?: Re
 
 function ensureObjectField(parent: Record<string, unknown>, key: string, field: string, meta: ParseMeta): Record<string, unknown> {
 	if (!(key in parent)) parent[key] = {};
-	if (!isPlainObject(parent[key])) throw invalid(meta, field, "an object");
+	if (!isRecord(parent[key])) throw invalid(meta, field, "an object");
 	return parent[key];
 }
 
@@ -453,12 +427,6 @@ function targetSettingsObject(watchdog: Record<string, unknown>, target: Watchdo
 	return ensureObjectField(overrides, target.agent.trim(), `subagents.watchdog.children.overrides.${target.agent.trim()}`, meta);
 }
 
-function writeSettingsFile(settingsPath: string, settings: Record<string, unknown>): string {
-	fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-	fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf-8");
-	return settingsPath;
-}
-
 export function writeUserWatchdogEnabled(enabled: boolean): string {
 	const settingsPath = getUserSettingsPath();
 	const meta: ParseMeta = { scope: "user", path: settingsPath };
@@ -467,7 +435,8 @@ export function writeUserWatchdogEnabled(enabled: boolean): string {
 		const watchdog = ensureWatchdogSettings(settings, meta);
 		watchdog.enabled = enabled;
 		targetSettingsObject(watchdog, { kind: "main" }, meta).enabled = enabled;
-		return writeSettingsFile(settingsPath, settings);
+		writeSettingsFile(settingsPath, settings);
+		return settingsPath;
 	});
 }
 
@@ -482,7 +451,8 @@ export function writeWatchdogModelSettings(input: WatchdogModelSettingsWrite): s
 		else if (input.model !== undefined) target.model = input.model;
 		if (input.thinking === null) delete target.thinking;
 		else if (input.thinking !== undefined) target.thinking = input.thinking;
-		return writeSettingsFile(settingsPath, settings);
+		writeSettingsFile(settingsPath, settings);
+		return settingsPath;
 	});
 }
 

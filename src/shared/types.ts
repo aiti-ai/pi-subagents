@@ -351,6 +351,7 @@ export interface ResolvedControlConfig {
 	notifyOn: ControlEventType[];
 	notifyChannels: ControlNotificationChannel[];
 	checkInAfterMs?: number;
+	statusHeartbeatMs?: number;
 }
 
 /**
@@ -471,9 +472,17 @@ export interface ParallelHandoffCleanupTask {
 	branchRemoved: boolean;
 	/** Tip of a branch cleanup kept because no other branch, remote branch, or tag holds its commits. */
 	keptBranchTip?: string;
+	/** Git-ignored files cleanup deleted with the worktree. */
+	deletedIgnoredFiles?: DeletedIgnoredFiles;
 	preserved?: boolean;
 	reason?: string;
 	errors?: string[];
+}
+
+/** Paths in Git's collapsed form (`node_modules/` for a wholly ignored folder), capped; `more` counts the rest. */
+export interface DeletedIgnoredFiles {
+	paths: string[];
+	more?: number;
 }
 
 export type CleanupEligibility =
@@ -538,6 +547,8 @@ export interface ParallelHandoffReference {
 	changedPatches: number;
 	cleanupState: "complete" | "partial";
 	keptBranches?: Array<{ branch: string; tip: string }>;
+	/** Git-ignored files cleanup deleted, per removed worktree path. */
+	deletedIgnoredFiles?: Array<{ worktree: string } & DeletedIgnoredFiles>;
 	cleanupEligibility?: CleanupEligibility;
 }
 
@@ -1404,7 +1415,7 @@ export interface WaitCompletionChild {
 	agent?: string;
 	/** Child run identity where the producer records one (workflow children); artifact files are keyed by it. */
 	runId?: string;
-	/** Bounded accounting projection used by /subagent-cost after async completion. */
+	/** Bounded accounting projection used by /subagents cost after async completion. */
 	usage?: Usage;
 	sessionFile?: string;
 	success?: boolean;
@@ -1794,6 +1805,8 @@ export interface HerdrMachineReference {
 export interface RexLocalMachineReference {
 	provider: "rex";
 	id: "local";
+	/** Set only for floating placement: the parent's REX_BLOCK. Each launch opens in the window that holds it then, never in the active window. */
+	parentBlockId?: string;
 	session: string;
 	server?: string;
 	cwd: string;
@@ -1809,12 +1822,13 @@ export interface RexSshMachineReference {
 
 export type RexMachineReference = RexLocalMachineReference | RexSshMachineReference;
 
-/** `machine: "local"` inside a Herdr pane: a tab in the parent's own Herdr session on this machine, reached over its local socket. `socket` and `session` are recorded in the parent at resolution time; `cwd` is the real local launch directory. */
+/** `machine: "local"` inside a Herdr pane: a tab in the parent's own Herdr workspace on this machine, reached over its local socket. `socket`, `session` and `workspaceId` (the workspace of the parent's pane) are recorded in the parent at resolution time; `cwd` is the real local launch directory. */
 export interface HerdrLocalMachineReference {
 	provider: "herdr";
 	id: "local";
 	socket: string;
 	session?: string;
+	workspaceId: string;
 	cwd: string;
 }
 
@@ -2286,6 +2300,8 @@ export interface ForegroundChildControl {
 	agent: string;
 	/** Human-readable display name for the child's session, when derived at launch. */
 	sessionName?: string;
+	context?: "fresh" | "fork";
+	sessionFile?: string;
 	description?: string;
 	startedAt: number;
 	updatedAt: number;
@@ -2400,6 +2416,8 @@ export interface SubagentState {
 	currentSessionId: string | null;
 	/** Exact SDK runtime session ID (`getSessionId()`) for supervisor ownership and background-work matching; never a session file path. */
 	supervisorOwnerSessionId?: string | null;
+	/** Did this coordinator already answer the native ask still displayed in the runner’s status? */
+	answeredSupervisorCall?: (runId: string, agent: string, index: number, toolStartedAt: number) => boolean;
 	/** Session for which active status projections were restored successfully. */
 	statusProjectionSessionId?: string | null;
 	/** Reload-stable identity for this parent Pi process/window. */
@@ -2884,6 +2902,8 @@ export interface ExtensionConfig {
 	worktreeProvider?: WorktreeProvider;
 	/** Namespace used by managed worktree branches. Defaults to pi-subagents/. */
 	worktreeBranchPrefix?: string;
+	/** Keep a worktree that holds Git-ignored files instead of deleting them with it. Defaults to false. */
+	worktreeKeepIgnoredFiles?: boolean;
 	/** Where to store subagent artifact files. Defaults to "session" (the pi session directory, or OS temp when unavailable). Set to "project" for cwd/.pi/subagents. */
 	artifactDir?: ArtifactDirPreference;
 	/** Artifact cleanup retention. Set cleanupDays to 0 to disable cleanup. */

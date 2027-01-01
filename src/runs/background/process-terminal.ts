@@ -11,7 +11,8 @@ import {
 } from "../../shared/types.ts";
 import { canonicalSessionId, inspectSessionLease } from "../shared/session-lease.ts";
 import { releaseActiveRunIndex } from "./active-run-index.ts";
-import { isRecord, validProcessInstance, readProcessTerminalCandidate, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal-candidate.ts";
+import { isRecord } from "../../shared/is-record.ts";
+import { validProcessInstance, readProcessTerminalCandidate, writeProcessTerminalCandidate, type ProcessTerminalCandidate } from "./process-terminal-candidate.ts";
 export { processTerminalCandidatePath, readProcessTerminalCandidate, writeProcessTerminalCandidate, markProcessTerminalCandidateLeaseRelease } from "./process-terminal-candidate.ts";
 export type { ProcessTerminalCandidate } from "./process-terminal-candidate.ts";
 
@@ -219,7 +220,10 @@ export function finalizeProcessTerminal(
 			const writerIndexes = new Set(writerEntries.map(([index]) => index));
 			const inconsistentWriters = writerEntries.some(([index, records]) => !expectedIndexes.has(index) || records.length !== expectedWriters[index])
 				|| expectedEntries.some(([index, expected]) => !writerIndexes.has(index) && expected !== 0);
-			if (session && session.state !== "free") {
+			// A lease under another token, after this run recorded releasing its own, is the next resume's.
+			const successorHoldsLease = session?.state === "owned" && candidate.revivalLeaseReleaseAcknowledged === true
+				&& candidate.revivalLeaseToken !== undefined && session.owner.token !== candidate.revivalLeaseToken;
+			if (session && session.state !== "free" && !successorHoldsLease) {
 				proof = unknownProof(runId, runnerClose.processInstanceId, session.state === "owned" ? "canonical-session-lease-active" : "canonical-session-unavailable");
 			} else if (candidate.revivalLeaseToken && candidate.revivalLeaseReleaseAcknowledged !== true) {
 				proof = unknownProof(runId, runnerClose.processInstanceId, "canonical-session-release-unverified");

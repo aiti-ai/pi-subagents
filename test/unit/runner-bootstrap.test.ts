@@ -5,8 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { inspectSessionLease } from "../../src/runs/shared/session-lease.ts";
-import { validateSubagentRunConfig } from "../../src/runs/background/subagent-runner-bootstrap.ts";
+import { acquireSessionLease, inspectSessionLease } from "../../src/runs/shared/session-lease.ts";
+import { runConfiguredSubagent, validateSubagentRunConfig } from "../../src/runs/background/subagent-runner-bootstrap.ts";
 import { persistRunnerStartupFailure } from "../../src/runs/background/runner-startup-failure.ts";
 
 const harness = fileURLToPath(new URL("../fixtures/runner-bootstrap-harness.ts", import.meta.url));
@@ -44,31 +44,21 @@ test("startup failure persistence does not overwrite malformed existing evidence
 	fs.rmSync(asyncDir, { recursive: true, force: true });
 });
 
-test("post-proceed startup failure publishes one parent completion result", () => {
+function startedRunFixture() {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-startup-result-"));
 	const asyncDir = path.join(root, "run");
-	const resultsDir = path.join(root, "results");
 	fs.mkdirSync(asyncDir);
-	fs.mkdirSync(resultsDir);
-	const resultPath = path.join(resultsDir, "run.json");
+	fs.mkdirSync(path.join(root, "results"));
 	fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-		runId: "run",
-		sessionId: "session-parent",
-		completionOwnerId: "owner-parent",
-		mode: "single",
-		state: "running",
-		startedAt: Date.now() - 25,
-		steps: [{ agent: "worker", status: "pending" }],
+		runId: "run", sessionId: "session-parent", completionOwnerId: "owner-parent", mode: "single", state: "running",
+		startedAt: Date.now() - 25, steps: [{ agent: "worker", status: "pending" }],
 	}));
-	persistRunnerStartupFailure({
-		asyncDir,
-		runId: "run",
-		runnerProcessInstanceId: "runner",
-		sessionId: "session-parent",
-		completionOwnerId: "owner-parent",
-		resultPath,
-		message: "Subagent runner startup failed: injected heavy import rejection",
-	});
+	return { root, resultPath: path.join(root, "results", "run.json"), failure: { asyncDir, runId: "run", runnerProcessInstanceId: "runner", sessionId: "session-parent" } };
+}
+
+test("post-proceed startup failure publishes one parent completion result", () => {
+	const { root, resultPath, failure } = startedRunFixture();
+	persistRunnerStartupFailure({ ...failure, completionOwnerId: "owner-parent", resultPath, message: "Subagent runner startup failed: injected heavy import rejection" });
 	assert.equal(fs.existsSync(resultPath), true, "parent completion notifier watches the async result file");
 	const result = JSON.parse(fs.readFileSync(resultPath, "utf8")) as Record<string, unknown>;
 	assert.equal(result.success, false);
@@ -76,42 +66,15 @@ test("post-proceed startup failure publishes one parent completion result", () =
 	assert.equal(result.sessionId, "session-parent");
 	assert.equal(result.runId, "run");
 	assert.match(String(result.summary), /injected heavy import rejection/);
-	persistRunnerStartupFailure({
-		asyncDir,
-		runId: "run",
-		runnerProcessInstanceId: "runner",
-		sessionId: "session-parent",
-		completionOwnerId: "owner-parent",
-		resultPath,
-		message: "second write must not replace the published result",
-	});
+	persistRunnerStartupFailure({ ...failure, completionOwnerId: "owner-parent", resultPath, message: "second write must not replace the published result" });
 	assert.equal(JSON.parse(fs.readFileSync(resultPath, "utf8")).summary, result.summary);
 	fs.rmSync(root, { recursive: true, force: true });
 });
 
 test("pre-proceed startup failure does not publish a completion result", () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-pre-proceed-result-"));
-	const asyncDir = path.join(root, "run");
-	const resultsDir = path.join(root, "results");
-	fs.mkdirSync(asyncDir);
-	fs.mkdirSync(resultsDir);
-	const resultPath = path.join(resultsDir, "run.json");
-	fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-		runId: "run",
-		sessionId: "session-parent",
-		mode: "single",
-		state: "running",
-		startedAt: Date.now(),
-		steps: [{ agent: "worker", status: "pending" }],
-	}));
-	persistRunnerStartupFailure({
-		asyncDir,
-		runId: "run",
-		runnerProcessInstanceId: "runner",
-		sessionId: "session-parent",
-		message: "Async runner exited before startup state 'ready'",
-	});
-	assert.equal(JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf8")).state, "failed");
+	const { root, resultPath, failure } = startedRunFixture();
+	persistRunnerStartupFailure({ ...failure, message: "Async runner exited before startup state 'ready'" });
+	assert.equal(JSON.parse(fs.readFileSync(path.join(failure.asyncDir, "status.json"), "utf8")).state, "failed");
 	assert.equal(fs.existsSync(resultPath), false);
 	fs.rmSync(root, { recursive: true, force: true });
 });
@@ -224,6 +187,45 @@ test("rejected post-proceed heavy import fails visibly and releases the lease", 
 	const result = await runBootstrapCase("reject");
 	assert.equal(result.code, 1);
 	assert.match(result.stderr, /injected heavy import rejection/);
+});
+
+test("a quick resume waits for the resumed run to release its session, while another revival is refused at once", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "runner-bootstrap-resume-"));
+	const sessionFile = path.join(root, "session.jsonl");
+	fs.writeFileSync(sessionFile, "");
+	const resumeConfig = (id: string) => {
+		const asyncDir = path.join(root, id);
+		fs.mkdirSync(asyncDir);
+		return {
+			id, steps: [{ agent: "worker", task: "test", inheritProjectContext: false, inheritGlobalContext: false, inheritSkills: false }], resultPath: path.join(root, `${id}.json`),
+			cwd: root, placeholder: "pending", asyncDir, revivalLease: { sessionFile, runId: id, sourceRunId: "finishing-source" },
+		};
+	};
+	const executed: string[] = [];
+	const options = { loadExecutionModule: async () => ({ async runConfiguredSubagentExecution(config: { id: string }) { executed.push(config.id); } }) };
+	try {
+		const otherRevival = acquireSessionLease({ sessionFile, runId: "other-revival", sourceRunId: "finishing-source" });
+		await assert.rejects(runConfiguredSubagent(resumeConfig("concurrent-resume"), options), /already owned by run 'other-revival'/);
+		otherRevival.release();
+
+		// The resumed run published its result and still holds the lease while it shuts its child down.
+		const source = acquireSessionLease({ sessionFile, runId: "finishing-source", sourceRunId: "first-run" });
+		const config = resumeConfig("quick-resume");
+		const run = runConfiguredSubagent(config, options);
+		source.release();
+		const startupPath = path.join(config.asyncDir, "runner-startup.json");
+		const token = String((await waitForStartupState(startupPath, "ready")).token);
+		writeControl(config.asyncDir, "runner-startup-ack.json", "ack", token);
+		await waitForStartupState(startupPath, "acknowledged");
+		writeControl(config.asyncDir, "runner-startup-confirm.json", "confirm", token);
+		await waitForStartupState(startupPath, "confirmed");
+		writeControl(config.asyncDir, "runner-startup-proceed.json", "proceed", token);
+		await run;
+		assert.deepEqual(executed, ["quick-resume"]);
+		assert.equal(inspectSessionLease(sessionFile).state, "free");
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("fresh-launch barrier also keeps heavy execution behind proceed", async () => {
